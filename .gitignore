@@ -1,0 +1,32 @@
+# Unreal build products
+Binaries/
+Intermediate/
+Saved/
+DerivedDataCache/
+*.pdb
+*.dll
+*.exe
+*.lib
+*.exp
+*.obj
+*.response
+*.modules
+*.target
+*.version
+*.upluginmanifest
+
+# IDE / OS
+.vs/
+.idea/
+*.user
+*.suo
+*.sln
+*.vcxproj*
+.DS_Store
+Thumbs.db
+*.swp
+
+# Local env / secrets
+.env
+.env.*
+*.pem

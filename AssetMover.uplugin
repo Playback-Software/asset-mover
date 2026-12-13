@@ -1,0 +1,25 @@
+{
+	"FileVersion": 3,
+	"Version": 2,
+	"VersionName": "0.2.0",
+	"FriendlyName": "Asset Mover",
+	"Description": "Moves content folders, such as Fab and Marketplace packs with their demo maps, to a new path with the editor closed: disk move, permanent package redirect, guarded headless resave and verification. Also cleans up World Partition actor files that no map owns.",
+	"Category": "Editor",
+	"CreatedBy": "Playback Software LLC",
+	"CreatedByURL": "https://github.com/Playback-Software",
+	"DocsURL": "https://github.com/Playback-Software/asset-mover#readme",
+	"MarketplaceURL": "",
+	"SupportURL": "https://github.com/Playback-Software/asset-mover/issues",
+	"EngineVersion": "5.8.0",
+	"CanContainContent": false,
+	"IsBetaVersion": true,
+	"IsExperimentalVersion": false,
+	"Installed": false,
+	"Modules": [
+		{
+			"Name": "AssetMover",
+			"Type": "Editor",
+			"LoadingPhase": "Default"
+		}
+	]
+}

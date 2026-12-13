@@ -1,0 +1,62 @@
+name: Bug report
+description: A move, rollback or check that went wrong, or something in the editor tab or progress window.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Security problems go through [private reporting](https://github.com/Playback-Software/asset-mover/security/advisories/new), not here.
+        Reports name your project's content paths. Remove anything you don't want public before attaching them.
+  - type: input
+    id: version
+    attributes:
+      label: Asset Mover version
+      description: Shown in Edit > Plugins, or `VersionName` in AssetMover.uplugin.
+      placeholder: 0.2.0
+    validations:
+      required: true
+  - type: input
+    id: engine
+    attributes:
+      label: Engine version and platform
+      placeholder: UE 5.8.4, Windows 11
+    validations:
+      required: true
+  - type: dropdown
+    id: install
+    attributes:
+      label: How you installed it
+      options:
+        - Prebuilt release zip
+        - Built from source
+    validations:
+      required: true
+  - type: dropdown
+    id: how
+    attributes:
+      label: How you ran it
+      options:
+        - Editor tab (Tools > Asset Mover or Move Safely)
+        - Command line
+        - Batch manifest
+    validations:
+      required: true
+  - type: input
+    id: pack
+    attributes:
+      label: Pack
+      description: The Fab or Marketplace pack you moved, if it is public, and whether it has World Partition maps.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead. Include the command line if you used one.
+    validations:
+      required: true
+  - type: textarea
+    id: reports
+    attributes:
+      label: Job report
+      description: |
+        Attach `report.md` and `report.json` from `<Project>/Saved/AssetMover/Jobs/<JobId>/`, and that folder's logs if the run failed.
+        Drag the files here.
