@@ -1,4 +1,5 @@
 #include "AssetMoverBatch.h"
+#include "AssetMoverCommandlet.h"
 #include "AssetMoverCore.h"
 #include "AssetMoverIntegrity.h"
 #include "AssetMoverPipeline.h"
@@ -64,6 +65,39 @@ bool FAssetMoverValidateMoveTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("engine content stays put within its root too"), AssetMover::ValidateMove(TEXT("/Engine/BasicShapes"), TEXT("/Engine/MovedShapes"), Error));
 	TestFalse(TEXT("actor file folder"), AssetMover::ValidateMove(TEXT("/Game/__ExternalActors__/Castle"), TEXT("/Game/ThirdParty/Castle"), Error));
 	TestTrue(TEXT("prefix that is not a folder boundary"), AssetMover::ValidateMove(TEXT("/Game/Castle"), TEXT("/Game/CastleofEternalMist"), Error));
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAssetMoverCommandletGuardTest, "AssetMover.Safety.CommandletGuards",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAssetMoverCommandletGuardTest::RunTest(const FString& Parameters)
+{
+	using namespace AssetMover;
+	UAssetMoverCommandlet* Commandlet = NewObject<UAssetMoverCommandlet>();
+	AddExpectedError(TEXT("Cannot quarantine files"), EAutomationExpectedErrorFlags::Contains, 2);
+	TestEqual(TEXT("preview cannot quarantine"), Commandlet->Main(TEXT("-Preview -ScanOrphans -Quarantine")), 1);
+	TestEqual(TEXT("dry run cannot quarantine"), Commandlet->Main(TEXT("-DryRun -ScanOrphans -Quarantine")), 1);
+	AddExpectedError(TEXT("Worker runs cannot be combined"), EAutomationExpectedErrorFlags::Contains, 2);
+	TestEqual(TEXT("preview cannot resave"), Commandlet->Main(TEXT("-Worker=resave -Preview")), 1);
+	TestEqual(TEXT("dry run cannot resave"), Commandlet->Main(TEXT("-Worker=resave -DryRun")), 1);
+
+	const FString Id = MakeJobId();
+	const FString JobDir = GetJobDirectory(Id);
+	const FString JobPath = JobDir / TEXT("job.json");
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*JobDir, false, true); };
+	FAssetMoverJob Job;
+	Job.JobId = Id + TEXT("/other");
+	TestTrue(TEXT("wrote job with invalid ID"), SaveJson(Job, JobPath));
+	AddExpectedError(TEXT("Invalid job ID"), EAutomationExpectedErrorFlags::Contains, 1);
+	TestEqual(TEXT("invalid ID rejected"), Commandlet->Main(FString::Printf(TEXT("-Job=\"%s\""), *JobPath)), 1);
+	TestFalse(TEXT("no marker directory created"), FPaths::DirectoryExists(JobDir / TEXT("other")));
+
+	Job.JobId = MakeJobId();
+	TestTrue(TEXT("wrote mismatched job"), SaveJson(Job, JobPath));
+	AddExpectedError(TEXT("does not match -Resume"), EAutomationExpectedErrorFlags::Contains, 1);
+	TestEqual(TEXT("resume cannot switch jobs"), Commandlet->Main(TEXT("-Resume=") + Id), 1);
+	TestFalse(TEXT("other job untouched"), FPaths::DirectoryExists(GetJobDirectory(Job.JobId)));
 	return true;
 }
 

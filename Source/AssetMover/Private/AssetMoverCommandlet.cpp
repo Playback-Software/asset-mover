@@ -82,10 +82,17 @@ int32 UAssetMoverCommandlet::Main(const FString& Params)
 	const TCHAR* Command = *Params;
 	FAssetMoverRunOptions Options;
 	Options.bIgnoreRunningEditors = FParse::Param(Command, TEXT("IgnoreRunningEditors"));
+	Options.bPreview = FParse::Param(Command, TEXT("Preview"));
+	const bool bDryRun = FParse::Param(Command, TEXT("DryRun"));
 
 	FString WorkerMode;
 	if (FParse::Value(Command, TEXT("Worker="), WorkerMode))
 	{
+		if (bDryRun || Options.bPreview)
+		{
+			UE_LOG(LogAssetMover, Error, TEXT("Worker runs cannot be combined with -DryRun or -Preview."));
+			return 1;
+		}
 		FString ListPath, ReportPath, ProgressPath, ScanRoot, Snapshot;
 		FParse::Value(Command, TEXT("List="), ListPath);
 		FParse::Value(Command, TEXT("Report="), ReportPath);
@@ -176,13 +183,12 @@ int32 UAssetMoverCommandlet::Main(const FString& Params)
 		return 1;
 	}
 
-	const bool bDryRun = FParse::Param(Command, TEXT("DryRun"));
 	if (FParse::Param(Command, TEXT("ScanOrphans")))
 	{
 		const bool bQuarantine = FParse::Param(Command, TEXT("Quarantine"));
-		if (bDryRun && bQuarantine)
+		if ((bDryRun || Options.bPreview) && bQuarantine)
 		{
-			UE_LOG(LogAssetMover, Error, TEXT("-DryRun cannot be combined with -ScanOrphans -Quarantine; omit -Quarantine to scan without moving files."));
+			UE_LOG(LogAssetMover, Error, TEXT("Cannot quarantine files with -DryRun or -Preview. Omit -Quarantine to scan without moving files."));
 			return 1;
 		}
 		return RunOrphanScan(bQuarantine, Options.bIgnoreRunningEditors);
@@ -194,7 +200,6 @@ int32 UAssetMoverCommandlet::Main(const FString& Params)
 		return 1;
 	}
 
-	Options.bPreview = FParse::Param(Command, TEXT("Preview"));
 	Options.bRollback = FParse::Param(Command, TEXT("Rollback"));
 	FString RetryList;
 	if (FParse::Value(Command, TEXT("RetryPackages="), RetryList, /*bShouldStopOnSeparator=*/false))
@@ -263,6 +268,11 @@ int32 UAssetMoverCommandlet::Main(const FString& Params)
 		}
 		if (!ResumeId.IsEmpty())
 		{
+			if (!Job.JobId.Equals(ResumeId, PLATFORM_WINDOWS ? ESearchCase::IgnoreCase : ESearchCase::CaseSensitive))
+			{
+				UE_LOG(LogAssetMover, Error, TEXT("The job ID in %s does not match -Resume=%s."), *JobPath, *ResumeId);
+				return 1;
+			}
 			// The editor that started the job is long gone; only -WaitForPid names one to wait for now.
 			Job.WaitForPid = 0;
 			Job.bRelaunchEditor = FParse::Param(Command, TEXT("Relaunch"));
@@ -300,6 +310,11 @@ int32 UAssetMoverCommandlet::Main(const FString& Params)
 	if (Job.JobId.IsEmpty())
 	{
 		Job.JobId = AssetMover::MakeJobId();
+	}
+	if (!AssetMover::IsValidJobId(Job.JobId))
+	{
+		UE_LOG(LogAssetMover, Error, TEXT("Invalid job ID '%s'."), *Job.JobId);
+		return 1;
 	}
 	const FString JobDir = AssetMover::GetJobDirectory(Job.JobId);
 	IFileManager::Get().MakeDirectory(*(JobDir / TEXT("logs")), true);

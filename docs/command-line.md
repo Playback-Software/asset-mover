@@ -34,7 +34,7 @@ UnrealEditor-Cmd <Project>.uproject -run=AssetMover -ScanOrphans [-Quarantine]
 | `-IgnoreRunningEditors` | On Windows and macOS, skip the `UnrealEditor` check when the open editor belongs to another project (`UnrealEditor-Cmd.exe` commandlets on Windows and active Asset Mover workers for this project always block; on Windows, commandlets launched directly through `UnrealEditor.exe` are skipped by this flag, so only pass it once you have confirmed no other process uses this project). On Linux the check already filters to processes using this project, so this flag is ignored. |
 | `-Gui` | Show the [progress window](editor.md#the-progress-window). |
 | `-Resume`, `-Retry`, `-RetryPackages`, `-Rollback` | See [Recovery](recovery.md). |
-| `-ScanOrphans [-Quarantine]` | List actor files whose map no longer exists, and optionally quarantine them. |
+| `-ScanOrphans [-Quarantine]` | List actor files whose map no longer exists. Omit `-Quarantine` for a read-only scan. Quarantine is refused with `-Preview` or `-DryRun`. |
 
 ## Results
 
