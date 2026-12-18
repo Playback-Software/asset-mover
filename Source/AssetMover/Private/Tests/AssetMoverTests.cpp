@@ -181,6 +181,14 @@ bool FAssetMoverRedirectTextTest::RunTest(const FString& Parameters)
 	const FString ConflictThenRemoved = TEXT("[CoreRedirects]\n+PackageRedirects=(OldName=\"/Game/Castle/...\",NewName=\"/Game/Other/\",MatchWildcard=true)\n-PackageRedirects = (OldName=\"/Game/Castle/...\",NewName=\"/Game/Other/\",MatchWildcard=true)\n");
 	TestTrue(TEXT("a conflicting redirect removed by an exact minus line does not conflict"), AssetMover::AddRedirectToIniText(ConflictThenRemoved, TEXT("/Game/Castle"), TEXT("/Game/ThirdParty/Castle"), Again, Error) == ERedirectEdit::Added);
 
+	const FString CaseMismatch = ConflictThenRemoved.Replace(TEXT("-PackageRedirects = (OldName=\"/Game/Castle/"), TEXT("-PackageRedirects = (OldName=\"/Game/castle/"));
+	TestEqual(TEXT("Unreal keeps a redirect when the removal differs in case"), AssetMover::ReadPackageRedirectValues(CaseMismatch).Num(), 1);
+	TestTrue(TEXT("a case-only difference leaves the conflict active"), AssetMover::AddRedirectToIniText(CaseMismatch, TEXT("/Game/Castle"), TEXT("/Game/ThirdParty/Castle"), Again, Error) == ERedirectEdit::Conflict);
+
+	const FString TwoSpellings = AddedThenRemoved.Replace(TEXT("-PackageRedirects="), TEXT("+PackageRedirects=(OldName=\"/Game/castle/...\",NewName=\"/Game/ThirdParty/Castle/\",MatchWildcard=true)\n-PackageRedirects="));
+	TestEqual(TEXT("Unreal retains the second spelling"), AssetMover::ReadPackageRedirectValues(TwoSpellings).Num(), 1);
+	TestTrue(TEXT("the surviving spelling still redirects the pack"), AssetMover::AddRedirectToIniText(TwoSpellings, TEXT("/Game/Castle"), TEXT("/Game/ThirdParty/Castle"), Again, Error) == ERedirectEdit::AlreadyPresent);
+
 	const FString MismatchedMinusKeepsConflict = TEXT("[CoreRedirects]\n+PackageRedirects=(OldName=\"/Game/Castle/...\",NewName=\"/Game/Other/\",MatchWildcard=true)\n-PackageRedirects=(OldName=\"/Game/Castle/...\",NewName=\"/Game/Other/\",MatchWildcard=false)\n");
 	TestTrue(TEXT("a mismatched minus line does not remove an active redirect"), AssetMover::AddRedirectToIniText(MismatchedMinusKeepsConflict, TEXT("/Game/Castle"), TEXT("/Game/ThirdParty/Castle"), Again, Error) == ERedirectEdit::Conflict);
 
@@ -555,6 +563,15 @@ bool FAssetMoverRollbackRedirectTest::RunTest(const FString& Parameters)
 	bWouldChange = true;
 	TestTrue(TEXT("already-removed redirect reports no INI changes needed"),
 		RemoveOwnedRedirects(CurrentTrickyPath, BeforeTrickyPath, PackOnly, false, Error, &bWouldChange) && !bWouldChange);
+
+	const FString CaseMinus = TEXT("-") + Added.Mid(1).Replace(TEXT("/Game/Pack/"), TEXT("/Game/pack/"));
+	TestTrue(TEXT("wrote differently cased removal"), WriteTextAtomically(CurrentTrickyPath, TEXT("[CoreRedirects]\n") + Added + TEXT("\n") + CaseMinus + TEXT("\n")));
+	TestTrue(TEXT("a differently cased removal does not hide the job's redirect"),
+		RemoveOwnedRedirects(CurrentTrickyPath, BeforeTrickyPath, PackOnly, true, Error, &bWouldChange) && bWouldChange);
+	TestTrue(TEXT("only the user's removal survives"), FFileHelper::LoadFileToString(AfterTricky, *CurrentTrickyPath)
+		&& AfterTricky.Equals(TEXT("[CoreRedirects]\n") + CaseMinus + TEXT("\n"), ESearchCase::CaseSensitive));
+	TestTrue(TEXT("changed only the case of the job's redirect"), WriteTextAtomically(CurrentTrickyPath, TEXT("[CoreRedirects]\n") + Added.ToLower() + TEXT("\n")));
+	TestFalse(TEXT("rollback refuses a case-only edit"), RemoveOwnedRedirects(CurrentTrickyPath, BeforeTrickyPath, PackOnly, true, Error));
 
 	// Pre-existing Generated redirect followed by bare PackageRedirects= in Before causes AddRedirectToIniText to append
 	// a duplicate Generated line; RemoveOwnedRedirects must remove ONLY the appended duplicate and preserve Before's line.

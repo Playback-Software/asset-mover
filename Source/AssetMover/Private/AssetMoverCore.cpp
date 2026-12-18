@@ -742,7 +742,7 @@ namespace AssetMover
 			{
 				const int32 MatchIdx = ActiveRedirects.IndexOfByPredicate([&RawValue](const FActiveRedirect& Entry)
 				{
-					return Entry.RawValue.Equals(RawValue, ESearchCase::IgnoreCase);
+					return Entry.RawValue.Equals(RawValue, ESearchCase::CaseSensitive);
 				});
 				if (MatchIdx != INDEX_NONE)
 				{
@@ -777,7 +777,7 @@ namespace AssetMover
 			{
 				FActiveRedirect* Duplicate = ActiveRedirects.FindByPredicate([&RawValue](const FActiveRedirect& Entry)
 				{
-					return Entry.RawValue.Equals(RawValue, ESearchCase::IgnoreCase);
+					return Entry.RawValue.Equals(RawValue, ESearchCase::CaseSensitive);
 				});
 				if (Duplicate)
 				{
@@ -1057,7 +1057,7 @@ namespace AssetMover
 				{
 					const int32 MatchIdx = Result.IndexOfByPredicate([&RawValue](const FActiveLine& Entry)
 					{
-						return Entry.RawValue.Equals(RawValue, ESearchCase::IgnoreCase);
+						return Entry.RawValue.Equals(RawValue, ESearchCase::CaseSensitive);
 					});
 					if (MatchIdx != INDEX_NONE)
 					{
@@ -1100,7 +1100,7 @@ namespace AssetMover
 				{
 					continue;
 				}
-				if (BeforeEntry.TrimmedLine == Generated)
+				if (BeforeEntry.TrimmedLine.Equals(Generated, ESearchCase::CaseSensitive))
 				{
 					++BeforeExactCount;
 				}
@@ -1117,9 +1117,12 @@ namespace AssetMover
 				{
 					continue;
 				}
-				if (Entry.TrimmedLine != Generated)
+				if (!Entry.TrimmedLine.Equals(Generated, ESearchCase::CaseSensitive))
 				{
-					const int32 PreExistingIdx = BeforeNonGeneratedLines.IndexOfByKey(Entry.TrimmedLine);
+					const int32 PreExistingIdx = BeforeNonGeneratedLines.IndexOfByPredicate([&Entry](const FString& Line)
+					{
+						return Line.Equals(Entry.TrimmedLine, ESearchCase::CaseSensitive);
+					});
 					if (PreExistingIdx != INDEX_NONE)
 					{
 						BeforeNonGeneratedLines.RemoveAt(PreExistingIdx);
