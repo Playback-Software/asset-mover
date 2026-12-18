@@ -611,9 +611,14 @@ bool FAssetMoverBackupsPathsAndLegacyReportsTest::RunTest(const FString& Paramet
 {
 	using namespace AssetMover;
 	IFileManager& Files = IFileManager::Get();
-	const FString Tag = FGuid::NewGuid().ToString(EGuidFormats::Digits).Left(8).ToLower();
+	const FString Tag = FGuid::NewGuid().ToString(EGuidFormats::Digits).Right(12).ToLower();
 	const FString TestRoot = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("AssetMover/Tests") / (TEXT("R17-") + Tag));
-	ON_SCOPE_EXIT { Files.DeleteDirectory(*TestRoot, false, true); };
+	// The directory links can be dangling by teardown. Remove the links themselves even then.
+	ON_SCOPE_EXIT
+	{
+		FString CleanupError;
+		TestTrue(TEXT("removed the scratch folder and its links"), DeleteDirectoryNoFollow(TestRoot, CleanupError));
+	};
 
 	// A backup folder's owner marker: none (v0.1.0) is accepted, this job and project is accepted, anything else is refused.
 	{
@@ -844,10 +849,9 @@ bool FAssetMoverBackupsPathsAndLegacyReportsTest::RunTest(const FString& Paramet
 		ON_SCOPE_EXIT
 		{
 			Settings->BackupDirectory.Path = SavedBackupSetting;
-			Files.Delete(*LinkedRoot, false, true, true);
 			Files.DeleteDirectory(*ContentFolder, false, true);
 		};
-		TestTrue(TEXT("made live content"), FFileHelper::SaveStringToFile(TEXT("live"), *(ContentFolder / TEXT("Art/Live.uasset"))));
+		TestTrue(TEXT("made live content"), FFileHelper::SaveStringToFile(TEXT("live"), *(ContentFolder / TEXT("Art/Live.bin"))));
 		if (TestEqual(TEXT("linked the backup root to content"), symlink(TCHAR_TO_UTF8(*ContentFolder), TCHAR_TO_UTF8(*LinkedRoot)), 0))
 		{
 			Settings->BackupDirectory.Path = LinkedRoot;
@@ -858,7 +862,7 @@ bool FAssetMoverBackupsPathsAndLegacyReportsTest::RunTest(const FString& Paramet
 			FString Reason;
 			TestFalse(TEXT("a backup now inside content is not deletable"), IsBackupOwnedByCurrentProject(Report, Reason));
 			TestTrue(TEXT("the refusal names the content folder"), Reason.Contains(TEXT("content folder")));
-			TestTrue(TEXT("the live content is untouched"), Files.FileExists(*(ContentFolder / TEXT("Art/Live.uasset"))));
+			TestTrue(TEXT("the live content is untouched"), Files.FileExists(*(ContentFolder / TEXT("Art/Live.bin"))));
 		}
 #endif
 	}

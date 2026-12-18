@@ -1399,15 +1399,20 @@ bool FAssetMoverRollbackCompletenessTest::RunTest(const FString& Parameters)
 {
 	using namespace AssetMover;
 	IFileManager& Files = IFileManager::Get();
-	const FString Tag = FGuid::NewGuid().ToString(EGuidFormats::Digits).Left(8).ToLower();
+	const FString Tag = FGuid::NewGuid().ToString(EGuidFormats::Digits).Right(12).ToLower();
 	const FString SourcePath = TEXT("/Game/_AMRbSrc_") + Tag;
 	const FString DestPath = TEXT("/Game/_AMRbDst_") + Tag;
-	// The placeholder .uasset files below are not packages. The asset registry's file watcher reports one as unloadable
-	// whenever it happens to scan it while it exists, so ignore that, for this test's folders only.
-	AddExpectedError(TEXT("Package is unloadable: .*_AMRb(Src|Dst)_") + Tag, EAutomationExpectedErrorFlags::Contains, -1);
-	FString SourceDir, DestDir;
+	// The registry can scan Content after this test ends. Use a real package instead of suppressing
+	// errors about placeholder bytes, which can arrive during the next test.
+	TArray<uint8> MeshBytes;
+	if (!TestTrue(TEXT("read a sample mesh"), FFileHelper::LoadFileToArray(MeshBytes, *(FPaths::EngineContentDir() / TEXT("BasicShapes/Cube.uasset")))))
+	{
+		return false;
+	}
+	FString SourceDir, DestDir, SourceActorsDir;
 	if (!TestTrue(TEXT("mapped source"), ContentPathToDirectory(SourcePath, SourceDir))
-		|| !TestTrue(TEXT("mapped dest"), ContentPathToDirectory(DestPath, DestDir)))
+		|| !TestTrue(TEXT("mapped dest"), ContentPathToDirectory(DestPath, DestDir))
+		|| !TestTrue(TEXT("mapped restored actors"), ContentPathToDirectory(GetExternalActorsPath(SourcePath), SourceActorsDir)))
 	{
 		return false;
 	}
@@ -1418,6 +1423,8 @@ bool FAssetMoverRollbackCompletenessTest::RunTest(const FString& Parameters)
 	{
 		Files.DeleteDirectory(*SourceDir, false, true);
 		Files.DeleteDirectory(*DestDir, false, true);
+		Files.DeleteDirectory(*SourceActorsDir, false, true);
+		TestFalse(TEXT("no restored test actors left in Content"), Files.DirectoryExists(*SourceActorsDir));
 		Files.DeleteDirectory(*JobDir, false, true);
 		Files.DeleteDirectory(*BackupDir, false, true);
 	};
@@ -1618,7 +1625,7 @@ bool FAssetMoverRollbackCompletenessTest::RunTest(const FString& Parameters)
 	Files.DeleteDirectory(*SourceDir, false, true);
 	Files.DeleteDirectory(*(JobDir / TEXT("rollback")), false, true);
 	Files.DeleteDirectory(*(BackupDir / TEXT("Source")), false, true);
-	TestTrue(TEXT("created moved dest uasset"), FFileHelper::SaveStringToFile(TEXT("moved-uasset"), *(DestDir / TEXT("Mesh.uasset"))));
+	TestTrue(TEXT("created moved dest uasset"), FFileHelper::SaveArrayToFile(MeshBytes, *(DestDir / TEXT("Mesh.uasset"))));
 	TestTrue(TEXT("wrote .DS_Store in place of deleted Mesh.uasset"), FFileHelper::SaveStringToFile(TEXT("finder"), *(BackupDir / TEXT("Source/.DS_Store"))));
 
 	FAssetMoverInventory LegacyPkgInv;
@@ -1635,16 +1642,16 @@ bool FAssetMoverRollbackCompletenessTest::RunTest(const FString& Parameters)
 		TestTrue(TEXT("live destination Mesh.uasset untouched"), Files.FileExists(*(DestDir / TEXT("Mesh.uasset"))));
 	}
 
-	TestTrue(TEXT("restored Mesh.uasset in legacy backup alongside .DS_Store"), FFileHelper::SaveStringToFile(TEXT("original-uasset"), *(BackupDir / TEXT("Source/Mesh.uasset"))));
+	TestTrue(TEXT("restored Mesh.uasset in legacy backup alongside .DS_Store"), FFileHelper::SaveArrayToFile(MeshBytes, *(BackupDir / TEXT("Source/Mesh.uasset"))));
 	LegacyPkgInv.ContentFiles = 2;
 	TestTrue(TEXT("updated legacy inventory count to 2"), SaveJson(LegacyPkgInv, JobDir / TEXT("inventory.json")));
 	TestTrue(TEXT("wrote legacy report expecting 2 files"), WriteMoveReport(false, false, TEXT("2 files, 0.0 MB")));
 	{
 		FAssetMoverPipeline Pipeline(Job, RollbackOptions);
 		TestEqual(TEXT("legacy rollback succeeds when Mesh.uasset and .DS_Store both exist"), Pipeline.Run(), 0);
-		FString RestoredUasset;
+		TArray<uint8> RestoredUasset;
 		TestTrue(TEXT("Mesh.uasset restored from legacy backup"),
-			FFileHelper::LoadFileToString(RestoredUasset, *(SourceDir / TEXT("Mesh.uasset"))) && RestoredUasset == TEXT("original-uasset"));
+			FFileHelper::LoadFileToArray(RestoredUasset, *(SourceDir / TEXT("Mesh.uasset"))) && RestoredUasset == MeshBytes);
 	}
 
 	// 7. Legacy v0.1.0 -Replace backup missing a file in Replaced/ExternalActors while .DS_Store was added in Source/
@@ -1652,7 +1659,7 @@ bool FAssetMoverRollbackCompletenessTest::RunTest(const FString& Parameters)
 	Files.DeleteDirectory(*SourceDir, false, true);
 	Files.DeleteDirectory(*(JobDir / TEXT("rollback")), false, true);
 	Files.DeleteDirectory(*(BackupDir / TEXT("Replaced")), false, true);
-	TestTrue(TEXT("recreated moved dest uasset for replace check"), FFileHelper::SaveStringToFile(TEXT("moved-uasset"), *(DestDir / TEXT("Mesh.uasset"))));
+	TestTrue(TEXT("recreated moved dest uasset for replace check"), FFileHelper::SaveArrayToFile(MeshBytes, *(DestDir / TEXT("Mesh.uasset"))));
 	TestTrue(TEXT("created Replaced/Content/Old.uasset only (missing Replaced/ExternalActors file)"),
 		FFileHelper::SaveStringToFile(TEXT("old-dest"), *(BackupDir / TEXT("Replaced/Content/Old.uasset"))));
 	FAssetMoverInventory LegacyReplaceInv;
@@ -1686,7 +1693,7 @@ bool FAssetMoverRollbackCompletenessTest::RunTest(const FString& Parameters)
 	// 9. The same masking in the plain ExternalActors backup tree.
 	Files.DeleteDirectory(*(BackupDir / TEXT("Replaced")), false, true);
 	Files.DeleteDirectory(*(JobDir / TEXT("rollback")), false, true);
-	TestTrue(TEXT("wrote one actor file"), FFileHelper::SaveStringToFile(TEXT("actor"), *(BackupDir / TEXT("ExternalActors/A.uasset"))));
+	TestTrue(TEXT("wrote one actor file"), FFileHelper::SaveStringToFile(TEXT("actor"), *(BackupDir / TEXT("ExternalActors/A.bin"))));
 	TestTrue(TEXT("wrote .DS_Store in ExternalActors"), FFileHelper::SaveStringToFile(TEXT("meta"), *(BackupDir / TEXT("ExternalActors/.DS_Store"))));
 	LegacyReplaceInv.ExternalActorFiles = 2;
 	TestTrue(TEXT("wrote inventory expecting two actor files"), SaveJson(LegacyReplaceInv, JobDir / TEXT("inventory.json")));
@@ -1712,6 +1719,7 @@ bool FAssetMoverRollbackCompletenessTest::RunTest(const FString& Parameters)
 		Files.DeleteDirectory(*(JobDir / TEXT("rollback")), false, true);
 		FAssetMoverPipeline Pipeline(Job, RollbackOptions);
 		TestEqual(TEXT("a metadata file copied with the backup does not block the rollback"), Pipeline.Run(), 0);
+		TestTrue(TEXT("the legacy actor was restored"), Files.FileExists(*(SourceActorsDir / TEXT("A.bin"))));
 	}
 
 	return true;
