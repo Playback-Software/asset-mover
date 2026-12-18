@@ -2323,6 +2323,18 @@ bool FAssetMoverRelaunchRestoreAndOverlapTest::RunTest(const FString& Parameters
 		Reason.Reset();
 		TestTrue(TEXT("a clear marker without a readable report blocks relaunch"), FAssetMoverPipeline(CheckJob, FAssetMoverRunOptions()).IsUnsafeToRelaunch(&Reason));
 		TestTrue(TEXT("reason names the job"), Reason.Contains(JobId));
+
+		// Resume must not create a fresh report and rebuild the backup from an already cleared destination.
+		AddExpectedError(TEXT("is missing or unreadable. Restore it before resuming"), EAutomationExpectedErrorFlags::Contains, 1);
+		FAssetMoverPipeline Resume(CheckJob, FAssetMoverRunOptions());
+		TestEqual(TEXT("a lost checkpoint stops resume"), Resume.Run(), 1);
+		TestFalse(TEXT("no new report replaces the lost checkpoint"), Files.FileExists(*(JobDir / TEXT("report.json"))));
+		TestFalse(TEXT("no new stage was started"), Files.FileExists(*(JobDir / TEXT("progress.json"))));
+
+		TestTrue(TEXT("removed the clear marker"), Files.Delete(*(JobDir / TEXT("clear-started.txt"))));
+		TestTrue(TEXT("wrote move marker"), WriteTextAtomically(JobDir / TEXT("move-started.txt"), JobId));
+		TestTrue(TEXT("a move without a readable report blocks relaunch"), FAssetMoverPipeline(CheckJob, FAssetMoverRunOptions()).IsUnsafeToRelaunch(&Reason));
+		TestTrue(TEXT("move reason names the missing report"), Reason.Contains(JobId) && Reason.Contains(TEXT("report.json")));
 	}
 
 	// OS metadata files in a folder are not counted by snapshot inventories.
@@ -2638,6 +2650,10 @@ bool FAssetMoverBackupClaimAndSnapshotHashesTest::RunTest(const FString& Paramet
 			ON_SCOPE_EXIT { Files.DeleteDirectory(*JobDir, false, true); };
 			if (bClearStarted)
 			{
+				FAssetMoverReport Saved;
+				Saved.Job = RunJob;
+				Saved.Status = TEXT("running");
+				TestTrue(TEXT("wrote interrupted replacement report"), SaveJson(Saved, JobDir / TEXT("report.json")));
 				TestTrue(TEXT("wrote clear-started marker"), FFileHelper::SaveStringToFile(RunJob.JobId, *(JobDir / TEXT("clear-started.txt"))));
 			}
 			FAssetMoverPipeline Pipeline(RunJob, RunOptions);
@@ -2903,6 +2919,11 @@ bool FAssetMoverStageStateTest::RunTest(const FString& Parameters)
 		{
 			AddExpectedError(TEXT("Backup verification failed"), EAutomationExpectedErrorFlags::Contains, 0);
 			Scenario.Job.bBackup = true;
+			FAssetMoverReport Saved;
+			Saved.Job = Scenario.Job;
+			Saved.Status = TEXT("stopped");
+			AddStage(Saved, TEXT("Preflight"), TEXT("done"));
+			TestTrue(TEXT("wrote the checkpoint for the saved inventory"), SaveJson(Saved, Scenario.JobDir / TEXT("report.json")));
 			ForeignBackup = FPaths::ConvertRelativePathToFull(GetDefault<UAssetMoverSettings>()->GetBackupDirectory()) / Scenario.Job.JobId;
 			const FString OtherProject = CanonicalProjectPath(GetProjectFileFull()) + TEXT("-other");
 			TestTrue(TEXT("wrote foreign marker"), FFileHelper::SaveStringToFile(Scenario.Job.JobId + TEXT("\n") + OtherProject + TEXT("\n"), *(ForeignBackup / TEXT("asset-mover-backup.txt"))));

@@ -846,9 +846,11 @@ int32 FAssetMoverPipeline::Run()
 	{
 		return FailEarly(FString::Printf(TEXT("Job ID %s already belongs to a different move."), *Job.JobId));
 	}
-	if (!bHaveReport && FPaths::FileExists(ReportPath))
+	// Starting over would rebuild the backup from today's folders. After ClearDestination that would
+	// discard the only copy of the previous pack. A cancelled launch with just job.json is still safe.
+	if (!bHaveReport && DidJobRun(JobDir))
 	{
-		return FailEarly(FString::Printf(TEXT("The existing checkpoint %s is unreadable. Restore it before resuming."), *ReportPath));
+		return FailEarly(FString::Printf(TEXT("The checkpoint %s is missing or unreadable. Restore it before resuming."), *ReportPath));
 	}
 	if (bHaveReport)
 	{
@@ -3954,6 +3956,11 @@ bool FAssetMoverPipeline::IsUnsafeToRelaunch(FString* OutReason) const
 				SetReason(FString::Printf(TEXT("job %s cleared the old destination but has not installed the replacement yet"), *JobName));
 				return true;
 			}
+		}
+		if (!StageReport && FPaths::FileExists(CheckDir / TEXT("move-started.txt")))
+		{
+			SetReason(FString::Printf(TEXT("job %s started moving the pack and its report.json is missing or unreadable"), *JobName));
+			return true;
 		}
 		if (StageReport)
 		{

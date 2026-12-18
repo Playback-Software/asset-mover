@@ -1996,7 +1996,8 @@ namespace AssetMover
 	bool DidJobRun(const FString& JobDir)
 	{
 		for (const TCHAR* Name : { TEXT("report.json"), TEXT("progress.json"), TEXT("report.md"), TEXT("inventory.json"), TEXT("backup-manifest.json"),
-			TEXT("clear-started.txt"), TEXT("move-started.txt"), TEXT("restore-in-progress.txt"), TEXT("DefaultEngine.ini.before") })
+			TEXT("clear-started.txt"), TEXT("move-started.txt"), TEXT("restore-in-progress.txt"), TEXT("DefaultEngine.ini.before"),
+			TEXT("rollback-before.json"), TEXT("package-snapshot/filename.txt") })
 		{
 			if (FPaths::FileExists(JobDir / Name))
 			{
