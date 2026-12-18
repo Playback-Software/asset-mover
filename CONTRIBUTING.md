@@ -35,11 +35,11 @@ Fix every warning. MSVC warns about things clang does not (for example C4459, a 
 The automation tests live in `Source/AssetMover/Private/Tests`. Run them from a small test project that has the packaged plugin in `Plugins/AssetMover` and nothing else in it, because the tests create and delete folders under `Content` and `Saved/AssetMover`:
 
 ```text
-UnrealEditor-Cmd /abs/path/TestProject.uproject -ExecCmds="Automation RunTests AssetMover; Quit" -unattended -nopause -nullrhi -NoSplash -TestExit="Automation Test Queue Empty"
+UnrealEditor-Cmd /abs/path/TestProject.uproject -ExecCmds="Automation RunTests AssetMover; Quit" -unattended -nopause -nullrhi -NoSplash -ReportExportPath="/abs/path/TestResults"
 ```
 
 - Use an absolute path to the `.uproject`.
-- `Quit` can race the last test, so a run can end with a test started and never completed. Count `Test Started` against `Test Completed` in the log, and rerun a missing test on its own (`Automation RunTests AssetMover.Recovery.OwnedRedirects`).
+- Check the results in `TestResults/index.json` and count `Test Started` against `Test Completed` in the log. Rerun a missing test on its own (`Automation RunTests AssetMover.Recovery.OwnedRedirects`). Let the automation controller handle `Quit` so it returns the test result. Forcing exit with `-TestExit="Automation Test Queue Empty"` can return 1 even after every test passes on Linux.
 - A killed run leaves job folders behind that make later tests fail. Delete `Saved/AssetMover/{Jobs,Backups,Batches,Tests}`, `Content/_AM*` and `Content/__ExternalActors__/_AM*` in the test project before running again.
 - `AddExpectedError` patterns are regular expressions: escape parentheses.
 

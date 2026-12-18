@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Resume stops if a job has already run and its report is missing. This protects the backup of a replaced pack. A missing report also blocks automatic editor relaunch if the move started.
+- Cross-volume moves check file contents before publishing a copy. If cleanup was interrupted, Resume checks that every remaining original still matches its destination before removing it.
+- Restoring an interrupted asset save preserves unrelated files that share its name, such as source art and notes.
+- Redirect checks now distinguish config values that differ only in case, as Unreal does. Rollback detects case-only edits to a redirect.
+- Preview and dry runs reject quarantine and worker operations. The command line checks saved job IDs before writing launch files and refuses to resume a different job.
+- The rollback and backup tests clean up their restored actor files and directory links so they can run again in the same project.
+
 ## 0.2.0 (2026-12-09)
 
 First public release, on GitHub, with prebuilt binaries for Win64 and Linux. Still an alpha for Unreal Engine 5.8. See [Validation](docs/validation.md) for what has been tested.

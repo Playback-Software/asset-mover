@@ -8,6 +8,10 @@ In the editor, **History** offers all of this as **Close editor and resume** and
 - `-Retry` retries reported asset, actor, resave, and verification problems as applicable. Resolve missing dependencies before retrying.
 - `-RetryPackages=<path,path>` resaves only the selected maps or regular packages from a completed job, then verifies the pack. Use package names from the job's source or destination inventory.
 
+If the job already ran and its `report.json` is missing or unreadable, restore that job's report from a backup before resuming. Starting over with the same job ID could overwrite the only copy of a pack that was being replaced. Keep the job folder and its backups intact. Automatic editor relaunch stays blocked if the job started moving or clearing files and the report cannot be read.
+
+If a cross-volume move stops during cleanup, Resume checks the remaining originals against the destination. When the copies differ, it keeps both. Save any edits separately and restore the matching destination files before resuming.
+
 ## Rollback
 
 `-Resume=<JobId> -Rollback` requires the job's completed backup.

@@ -1,8 +1,17 @@
 # Validation
 
-What has been tested for this revision, and what has not.
+## Changes since 0.2.0
 
-## Linux (UE 5.8.4)
+Checked on Linux with UE 5.8.4. The Windows results below apply to 0.2.0.
+
+- The strict build and the unity build compiled without warnings. All 28 automation tests passed twice in the same project with the strict build and once with the unity build. All three runs left `DefaultEngine.ini` unchanged and left no test files or links under `Content` or `Saved/AssetMover`.
+- A replacement move and rollback in a Blueprint-only project with `Saved/AssetMover` on a separate volume. The source mesh, a matching `.fbx` test file, the replaced mesh and `DefaultEngine.ini` all matched their original SHA-256 hashes. The files parked during rollback also matched the moved copies.
+- A simulated interrupted replacement with `clear-started.txt` and no `report.json`. The command-line resume returned 1 without creating a new report. Checksums for both backups, the source files, job description, markers and project configuration stayed the same.
+- Regression tests cover lost checkpoints, a changed destination during cross-volume cleanup, redirect values differing only in case, command-line guards and recovery of a package alongside unrelated files.
+
+## 0.2.0
+
+### Linux (UE 5.8.4)
 
 - **Builds:** BuildPlugin with `-StrictIncludes` and a unity build, both with no warnings, and the 26 automation tests.
 - **Pipeline:** editor close and relaunch, CLI moves and replacement rollback, a cross-volume Niagara move, project-plugin content, and a regular map and a World Partition map with external actor and object files.
@@ -11,7 +20,7 @@ What has been tested for this revision, and what has not.
 - **Preview and batch:** references to removed packages, and pausing and resuming on warnings.
 - **Editor GUI, end to end:** the Move page checks, Close editor and move, the progress window's countdown and editor relaunch, Stop after this step, Resume and Restore from the window, and Restore from History.
 
-## Windows (UE 5.8.4, MSVC 14.44)
+### Windows (UE 5.8.4, MSVC 14.44)
 
 - **Builds:** BuildPlugin with `-StrictIncludes` and a unity build, both with no warnings, and the 26 automation tests. None of the tests leaves a change in the project's `DefaultEngine.ini`.
 - **Move and rollback from the command line** of a pack with a texture, material, material instances, mesh, Blueprint and a map, with a `DefaultEngine.ini` with no `[CoreRedirects]` section (ending with and without a blank line) and with one that already had redirects. Every file and the ini were byte-identical afterwards, and an existing redirect was kept.
