@@ -2,6 +2,8 @@
 
 #include "AssetRegistry/PackageReader.h"
 #include "Misc/PackageName.h"
+#include "Misc/PackagePath.h"
+#include "Misc/PackageSegment.h"
 #include "UObject/CoreRedirects.h"
 #include "UObject/PackageFileSummary.h"
 #include "UObject/UObjectGlobals.h"
@@ -19,8 +21,25 @@ namespace AssetMover
 
 		TArray<FString> FindPackageFiles(const FString& Directory, const FString& Filename)
 		{
+			// Recovery removes new sidecars and overwrites old ones. A matching stem alone would
+			// also roll back or delete source art, notes and other files alongside the asset.
+			const FString Base = FPaths::GetBaseFilename(Filename);
+			const FString OptionalBase = Base + FPackagePath::GetOptionalSegmentExtensionModifier();
+			const EPackageExtension Header = FPackagePath::ParseExtension(Filename);
+			const ESearchCase::Type Case = PLATFORM_WINDOWS ? ESearchCase::IgnoreCase : ESearchCase::CaseSensitive;
 			TArray<FString> Files;
-			IFileManager::Get().FindFiles(Files, *(Directory / (FPaths::GetBaseFilename(Filename) + TEXT(".*"))), true, false);
+			IFileManager::Get().FindFiles(Files, *(Directory / (Base + TEXT(".*"))), true, false);
+			Files.RemoveAll([&](const FString& File)
+			{
+				int32 ExtensionStart = 0;
+				const EPackageExtension Extension = FPackagePath::ParseExtension(File, &ExtensionStart);
+				if (Extension != Header && ExtensionToSegment(Extension) == EPackageSegment::Header)
+				{
+					return true;
+				}
+				const FStringView Stem = FStringView(File).Left(ExtensionStart);
+				return !Stem.Equals(Base, Case) && !Stem.Equals(OptionalBase, Case);
+			});
 			return Files;
 		}
 	}
@@ -171,7 +190,7 @@ namespace AssetMover
 			return true;
 		}
 		FString Filename;
-		if (!FFileHelper::LoadFileToString(Filename, *Marker)
+		if (!FFileHelper::LoadFileToString(Filename, *Marker) || !FPackageName::IsPackageFilename(Filename)
 			|| !AllowedRoots.ContainsByPredicate([&Filename](const FString& Root) { return FPaths::IsUnderDirectory(Filename, Root); }))
 		{
 			OutError = FString::Printf(TEXT("Invalid package snapshot at %s."), *Snapshot);

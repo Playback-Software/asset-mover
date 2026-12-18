@@ -426,6 +426,37 @@ bool FAssetMoverMetadataMigrationTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAssetMoverPackageSnapshotTest, "AssetMover.Recovery.PackageSnapshot",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAssetMoverPackageSnapshotTest::RunTest(const FString& Parameters)
+{
+	using namespace AssetMover;
+	IFileManager& Files = IFileManager::Get();
+	const FString Root = FPaths::ConvertRelativePathToFull(FPaths::ProjectSavedDir() / TEXT("AssetMover/Tests") / MakeJobId());
+	ON_SCOPE_EXIT { Files.DeleteDirectory(*Root, false, true); };
+	const FString Live = Root / TEXT("Live");
+	const FString Snapshot = Root / TEXT("Snapshot");
+	const FString Asset = Live / TEXT("Mesh.uasset");
+	const FString Art = Live / TEXT("Mesh.fbx");
+	const FString Bulk = Live / TEXT("Mesh.m.ubulk");
+	FString Error, Text;
+	TestTrue(TEXT("wrote original package"), WriteTextAtomically(Asset, TEXT("asset")) && WriteTextAtomically(Bulk, TEXT("bulk")));
+	TestTrue(TEXT("wrote source art"), WriteTextAtomically(Art, TEXT("old")));
+	TestTrue(TEXT("took snapshot"), SnapshotPackage(Asset, Snapshot, Error));
+	TestFalse(TEXT("source art is outside the snapshot"), Files.FileExists(*(Snapshot / TEXT("Files/Mesh.fbx"))));
+	TestTrue(TEXT("simulated an interrupted save"), WriteTextAtomically(Asset, TEXT("partial")) && Files.Delete(*Bulk)
+		&& WriteTextAtomically(Live / TEXT("Mesh.uexp"), TEXT("partial")));
+	TestTrue(TEXT("edited source art and added notes"), WriteTextAtomically(Art, TEXT("edit")) && WriteTextAtomically(Live / TEXT("Mesh.txt"), TEXT("keep")));
+	TestTrue(TEXT("recovered package"), RecoverPackageSnapshot(Snapshot, { Live }, Error));
+	TestTrue(TEXT("restored header"), FFileHelper::LoadFileToString(Text, *Asset) && Text == TEXT("asset"));
+	TestTrue(TEXT("restored memory-mapped bulk data"), FFileHelper::LoadFileToString(Text, *Bulk) && Text == TEXT("bulk"));
+	TestFalse(TEXT("removed new exports"), Files.FileExists(*(Live / TEXT("Mesh.uexp"))));
+	TestTrue(TEXT("kept source art changes"), FFileHelper::LoadFileToString(Text, *Art) && Text == TEXT("edit"));
+	TestTrue(TEXT("kept new notes"), FFileHelper::LoadFileToString(Text, *(Live / TEXT("Mesh.txt"))) && Text == TEXT("keep"));
+	return true;
+}
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAssetMoverResumePublishedMoveTest, "AssetMover.Recovery.ResumePublishedMove",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 
