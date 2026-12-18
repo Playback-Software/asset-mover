@@ -459,6 +459,9 @@ bool FAssetMoverResumePublishedMoveTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("resume rejects a changed copy"), MoveDirectory(From, To, Error));
 	TestTrue(TEXT("source was kept"), Files.FileExists(*(From / RelativeFile)));
 	TestTrue(TEXT("pending move was kept"), HasPendingDirectoryMove(From, To));
+#if PLATFORM_LINUX
+	TestFalse(TEXT("a different source differing only in case cannot claim the journal"), HasPendingDirectoryMove(From.ToLower(), To));
+#endif
 	TArray<uint8> Published;
 	TestTrue(TEXT("changed destination was kept"), FFileHelper::LoadFileToArray(Published, *(To / RelativeFile)) && Published == Changed);
 
@@ -472,6 +475,20 @@ bool FAssetMoverResumePublishedMoveTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("retired source was removed"), Files.DirectoryExists(*(From + TEXT(".assetmover-retired"))));
 	TestFalse(TEXT("publish marker was removed"), Files.FileExists(*Marker));
 	TestTrue(TEXT("destination bytes were retained"), FFileHelper::LoadFileToArray(Published, *(To / RelativeFile)) && Published == Original);
+
+	// Simulate a crash after retirement and partial cleanup. The published copy subsequently changed.
+	const FString Retired = From + TEXT(".assetmover-retired");
+	TestTrue(TEXT("restored a remaining retired file"), FFileHelper::SaveArrayToFile(Original, *(Retired / RelativeFile)));
+	TestTrue(TEXT("restored publish marker"), WriteTextAtomically(Marker, From));
+	TestTrue(TEXT("another file already cleaned up"), WriteTextAtomically(To / TEXT("Other.bin"), TEXT("other")));
+	TestTrue(TEXT("published file changed after retirement"), FFileHelper::SaveArrayToFile(Changed, *(To / RelativeFile)));
+	TestFalse(TEXT("resume preserves the last original copy"), MoveDirectory(From, To, Error));
+	TestTrue(TEXT("retired bytes survive"), FFileHelper::LoadFileToArray(Published, *(Retired / RelativeFile)) && Published == Original);
+	TestTrue(TEXT("journal still exists"), HasPendingDirectoryMove(From, To));
+	TestTrue(TEXT("repaired the published file"), FFileHelper::SaveArrayToFile(Original, *(To / RelativeFile)));
+	TestTrue(TEXT("partial cleanup resumes once remaining files match"), MoveDirectory(From, To, Error));
+	TestFalse(TEXT("retired directory is gone"), Files.DirectoryExists(*Retired));
+	TestFalse(TEXT("journal is gone"), HasPendingDirectoryMove(From, To));
 	return true;
 }
 
@@ -829,6 +846,7 @@ bool FAssetMoverSafetyHelpersTest::RunTest(const FString& Parameters)
 		&& FFileHelper::SaveStringToFile(TEXT("ad"), *(IdentB / TEXT("._Mesh.uasset")))
 		&& FFileHelper::SaveStringToFile(TEXT("win"), *(IdentB / TEXT("Thumbs.db"))));
 	TestTrue(TEXT("HaveIdenticalFiles ignores OS metadata files"), HaveIdenticalFiles(IdentA, IdentB));
+	TestFalse(TEXT("missing directories are not identical empty copies"), HaveIdenticalFiles(Root / TEXT("MissingA"), Root / TEXT("MissingB")));
 
 	// DeleteDirectoryNoFollow removes regular directory trees and never descends into symlinked directories.
 	const FString PlainDeleteDir = Root / TEXT("PlainDeleteDir");

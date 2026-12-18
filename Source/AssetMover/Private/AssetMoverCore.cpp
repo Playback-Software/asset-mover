@@ -1884,8 +1884,11 @@ namespace AssetMover
 		const FString Staged = To + TEXT(".assetmover-copy");
 		const FString Retired = From + TEXT(".assetmover-retired");
 		const FString Marker = DirectoryMoveMarker(To);
+		// Cleanup may have stopped partway through deleting the retired source. Every file still there
+		// must have an identical published copy before we discard it.
 		if (bPending && PlatformFile.DirectoryExists(*To) && (PlatformFile.DirectoryExists(*Staged)
-			|| (PlatformFile.DirectoryExists(*From) && (PlatformFile.DirectoryExists(*Retired) || !HaveIdenticalFiles(From, To)))))
+			|| (PlatformFile.DirectoryExists(*From) && (PlatformFile.DirectoryExists(*Retired) || !HaveIdenticalFiles(From, To)))
+			|| (PlatformFile.DirectoryExists(*Retired) && !HaveIdenticalSubsetFiles(Retired, To))))
 		{
 			OutError = FString::Printf(TEXT("Files changed during the interrupted move from %s to %s. Both copies were kept."), *From, *To);
 			return false;
@@ -1904,6 +1907,11 @@ namespace AssetMover
 		{
 			if (!DeleteDirectory(Staged, OutError) || !CopyDirectory(From, Staged, OutError))
 			{
+				return false;
+			}
+			if (!HaveIdenticalFiles(From, Staged))
+			{
+				OutError = FString::Printf(TEXT("The staged copy at %s could not be verified. The original was kept at %s."), *Staged, *From);
 				return false;
 			}
 			if (!RenameDirectory(Staged, To))
@@ -1930,13 +1938,15 @@ namespace AssetMover
 
 	bool HaveIdenticalFiles(const FString& A, const FString& B)
 	{
-		FString NormA = A;
-		FString NormB = B;
+		FString NormA = FPaths::ConvertRelativePathToFull(A);
+		FString NormB = FPaths::ConvertRelativePathToFull(B);
 		FPaths::NormalizeDirectoryName(NormA);
 		FPaths::NormalizeDirectoryName(NormB);
 		TArray<FString> AFiles, BFiles;
-		IFileManager::Get().FindFilesRecursive(AFiles, *NormA, TEXT("*"), true, false);
-		IFileManager::Get().FindFilesRecursive(BFiles, *NormB, TEXT("*"), true, false);
+		if (!ListFilesStrictNoFollow(NormA, AFiles) || !ListFilesStrictNoFollow(NormB, BFiles))
+		{
+			return false;
+		}
 		AFiles.RemoveAll([](const FString& File) { return IsOsMetadataFilename(File); });
 		BFiles.RemoveAll([](const FString& File) { return IsOsMetadataFilename(File); });
 		if (AFiles.Num() != BFiles.Num())
@@ -2391,7 +2401,7 @@ namespace AssetMover
 	{
 		FString RecordedSource;
 		return FFileHelper::LoadFileToString(RecordedSource, *DirectoryMoveMarker(To), FFileHelper::EHashOptions::None, FILEREAD_Silent)
-			&& RecordedSource == From;
+			&& RecordedSource.Equals(From, PLATFORM_WINDOWS ? ESearchCase::IgnoreCase : ESearchCase::CaseSensitive);
 	}
 
 	bool CleanupDirectoryMoveArtifacts(const FString& From, const FString& To, FString& OutError)
