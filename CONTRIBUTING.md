@@ -16,7 +16,7 @@ Reports name your project's content paths. Remove anything you don't want public
 
 ## Build
 
-You need Unreal Engine 5.8 and its C++ toolchain: Visual Studio 2022 on Windows, or the engine's bundled clang on Linux. See [Installation](docs/installation.md#from-source).
+You need Unreal Engine 5.8.4 or 5.9 and its C++ toolchain: Visual Studio 2022 on Windows, or the engine's bundled clang on Linux. See [Installation](docs/installation.md#from-source).
 
 Build a standalone package with BuildPlugin. This is how the release zips are made, and it fails on missing includes that a unity build would hide:
 
@@ -29,6 +29,8 @@ Engine\Build\BatchFiles\RunUAT.bat BuildPlugin -Plugin=<repo>\AssetMover.uplugin
 ```
 
 Fix every warning. MSVC warns about things clang does not (for example C4459, a local that shadows a global), so build on Windows before relying on a Linux build, or say in the pull request that you could not.
+
+The plugin must build and pass its tests on Unreal Engine 5.8.4 and 5.9. Leave `EngineVersion` out of `AssetMover.uplugin`: an editor of another version skips the plugin when it is set, and `BuildPlugin` adds it to packaged copies.
 
 ## Tests
 

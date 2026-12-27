@@ -1,6 +1,6 @@
 # Installation
 
-Asset Mover is an editor plugin for Unreal Engine 5.8. Install it in each project that needs it, under `<Project>/Plugins/AssetMover`.
+Asset Mover is an editor plugin for Unreal Engine 5.8.4 and 5.9 ([what was tested](validation.md)). Install it in each project that needs it, under `<Project>/Plugins/AssetMover`.
 
 ## Prebuilt (recommended)
 

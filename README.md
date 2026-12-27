@@ -4,7 +4,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/status-alpha-red" alt="Status: Alpha">
-  <img src="https://img.shields.io/badge/Unreal%20Engine-5.8-black?logo=unrealengine" alt="Unreal Engine 5.8">
+  <img src="https://img.shields.io/badge/Unreal%20Engine-5.8.4%20%7C%205.9-black?logo=unrealengine" alt="Unreal Engine 5.8.4 and 5.9">
   <img src="https://img.shields.io/badge/platform-Win64%20%7C%20Linux-lightgrey" alt="Platforms: Win64 and Linux">
   <img src="https://img.shields.io/badge/type-Editor%20Plugin-purple" alt="Type: Editor Plugin">
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="License: MIT"></a>
@@ -12,7 +12,7 @@
 
 Asset Mover moves a content folder, such as a Fab or Marketplace pack with its demo maps, to a new path without using the Content Browser's move. The editor closes, a separate process does the work while a progress window shows each step, and the editor reopens with a plain-language summary of what changed.
 
-> **Status** · 0.2.0 alpha for Unreal Engine 5.8, on Win64 and Linux. Keep backups enabled for production content. See [Validation](docs/validation.md) for what has been tested.
+> **Status** · 0.2.0 alpha, on Win64 and Linux. The source is compatible with Unreal Engine 5.8.4 and 5.9. The 0.2.0 release downloads are built for 5.8, so on 5.9 [build from source](docs/installation.md#from-source). Keep backups enabled for production content. See [Validation](docs/validation.md) for what has been tested.
 
 ## Why
 

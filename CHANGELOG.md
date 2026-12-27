@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The source builds on Unreal Engine 5.8 and 5.9. The plugin file no longer names one engine version, because a 5.9 editor refused to load it. Release zips are still built for one version and say which.
 - Resume stops if a job has already run and its report is missing. This protects the backup of a replaced pack. A missing report also blocks automatic editor relaunch if the move started.
 - Cross-volume moves check file contents before publishing a copy. If cleanup was interrupted, Resume checks that every remaining original still matches its destination before removing it.
 - Restoring an interrupted asset save preserves unrelated files that share its name, such as source art and notes.

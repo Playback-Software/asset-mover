@@ -328,7 +328,7 @@ struct FAssetMoverProgressWindow::FPrivate
 				{
 					if (bFinished && bCountdown)
 					{
-						return AsText(FString::Printf(TEXT("Opening the editor in %d s"), FMath::Max(0, FMath::CeilToInt(CountdownEnd - FPlatformTime::Seconds()))));
+						return AsText(FString::Printf(TEXT("Opening the editor in %d s"), FMath::Max(0, FMath::CeilToInt32(CountdownEnd - FPlatformTime::Seconds()))));
 					}
 					if (!bFinished && Owner.bStopRequested)
 					{

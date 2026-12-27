@@ -4,6 +4,7 @@
 
 Checked on Linux with UE 5.8.4. The Windows results below apply to 0.2.0.
 
+- **UE 5.9.0, Linux, engine built from source:** a unity build with no warnings and all 28 automation tests, the same as on 5.8.4. Real moves, the progress window and Windows have not been tried on 5.9.
 - The strict build and the unity build compiled without warnings. All 28 automation tests passed twice in the same project with the strict build and once with the unity build. All three runs left `DefaultEngine.ini` unchanged and left no test files or links under `Content` or `Saved/AssetMover`.
 - A replacement move and rollback in a Blueprint-only project with `Saved/AssetMover` on a separate volume. The source mesh, a matching `.fbx` test file, the replaced mesh and `DefaultEngine.ini` all matched their original SHA-256 hashes. The files parked during rollback also matched the moved copies.
 - A simulated interrupted replacement with `clear-started.txt` and no `report.json`. The command-line resume returned 1 without creating a new report. Checksums for both backups, the source files, job description, markers and project configuration stayed the same.
