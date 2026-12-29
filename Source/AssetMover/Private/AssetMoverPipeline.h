@@ -51,6 +51,7 @@ struct FAssetMoverRunOptions
 	bool bRollback = false;
 	bool bPreview = false;
 	int32 VerifyProcesses = 2;
+	int32 WorkerStallMinutes = 30;
 	TArray<FString> RetryPackages;
 	TArray<AssetMover::FRedirectPair> BatchRedirects;
 };
@@ -161,9 +162,10 @@ private:
 
 	friend class FAssetMoverChildTimeoutTest;
 	enum class EChildResult { Failed, Completed, TimedOut };
-	EChildResult RunChild(const FString& Label, const FString& Arguments, int32& OutExitCode, FString& OutLogPath, const FString& ProgressPath = FString());
+	EChildResult RunChild(const FString& Label, const FString& Arguments, int32& OutExitCode, FString& OutLogPath,
+		FString& OutTimeoutReason, const FString& ProgressPath = FString());
 	EChildResult WaitForChild(FProcHandle& Process, uint32 ProcessId, const FString& Label, const FString& ChildLogPath,
-		const FString& ProgressPath, double StallSeconds, int32& OutExitCode);
+		const FString& ProgressPath, double StallSeconds, int32& OutExitCode, FString& OutTimeoutReason);
 	bool RunWorker(const FString& Label, const FString& Mode, const TArray<FString>& Packages, FAssetMoverWorkerReport& OutReport);
 
 	/**

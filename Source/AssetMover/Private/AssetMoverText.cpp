@@ -4,6 +4,17 @@
 
 namespace AssetMover::Text
 {
+	FString WorkerTimeout(const FString& Label, const FString& LogPath, double LimitSeconds, bool bLogOnly)
+	{
+		const FString Duration = LimitSeconds < 60.0 ? FString::Printf(TEXT("%.1f seconds"), LimitSeconds)
+			: LimitSeconds == 60.0 ? TEXT("1 minute") : FString::Printf(TEXT("%.0f minutes"), LimitSeconds / 60.0);
+		const FString Reason = bLogOnly
+			? FString::Printf(TEXT("It ran for %s with log activity alone."), *Duration)
+			: FString::Printf(TEXT("There was no package progress or log growth for %s."), *Duration);
+		return FString::Printf(TEXT("Worker %s timed out. %s Check %s before resuming. For slow work, increase -WorkerStallMinutes."),
+			*Label, *Reason, *LogPath);
+	}
+
 	namespace
 	{
 		const FAssetMoverStage* FindStage(const TArray<FAssetMoverStage>& Stages, const TCHAR* Name)

@@ -14,7 +14,11 @@ The job's own process can stick the same way after it finishes. A final `status`
 
 ## Workers that stop making progress
 
-A worker gets 30 minutes to start or finish a package. Each new start or completion resets its timer, including during parallel verification. A map resave runs in its own process with one map and gets 30 minutes in total. A single slow package can hit this limit.
+Each worker has its own timer, including during parallel verification. By default it stops after 30 minutes without a package starting or finishing and without its log growing. Loading a map before updating its actors counts as a package. A standalone map resave has only its log to show activity.
+
+A stuck process can keep writing warnings. With log output alone, the worker can run for up to four times the idle limit (two hours by default) from launch or the last package record. Each package start or completion resets both timers. There is no time limit on the whole pack.
+
+For a long, quiet shader build, increase **Worker Stall Minutes** in [Project Settings](settings.md) or pass `-WorkerStallMinutes=120` on the [command line](command-line.md). That allows two hours of silence or up to eight hours with log activity alone. Use the override again if you start a new Resume command. Backup and cross-volume copies run in the parent process and have no timeout. If a drive stalls, check it before trying another run.
 
 On timeout, Asset Mover tries to stop the child, fails the stage and keeps any recovery snapshot. The report names the log to check before you resume. If the child is still running, its process marker stays in place and the editor will not reopen automatically.
 

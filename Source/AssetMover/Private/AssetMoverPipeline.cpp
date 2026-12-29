@@ -55,9 +55,6 @@ namespace
 	 */
 	constexpr double ProcessExitGraceSeconds = 20.0;
 
-	// Per package, not per pack. A standalone ResavePackages child handles just one map.
-	constexpr double WorkerStallSeconds = 30.0 * 60.0;
-
 	bool IsPackageFile(const FString& Filename)
 	{
 		return Filename.EndsWith(FPackageName::GetAssetPackageExtension(), ESearchCase::IgnoreCase)
@@ -2514,11 +2511,11 @@ bool FAssetMoverPipeline::StageResaveMaps(FString& OutDetail, bool& bOutSkipped)
 			// One process per map: initializing several World Partition maps in one process can assert.
 			const FString Label = TEXT("resave-map-") + FPackageName::GetShortName(MapName);
 			const FString Arguments = FString::Printf(TEXT("-run=ResavePackages -Package=%s -SkipFails -GCFREQ=500"), *MapName);
-			const EChildResult ChildResult = RunChild(Label, Arguments, Result.ExitCode, Result.LogPath);
+			FString TimeoutReason;
+			const EChildResult ChildResult = RunChild(Label, Arguments, Result.ExitCode, Result.LogPath, TimeoutReason);
 			if (ChildResult == EChildResult::TimedOut)
 			{
-				OutDetail = FString::Printf(TEXT("Resaving %s timed out after %.0f minutes. The snapshot was kept. Check %s before resuming."),
-					*MapName, WorkerStallSeconds / 60.0, *Result.LogPath);
+				OutDetail = FString::Printf(TEXT("%s The snapshot of %s was kept."), *TimeoutReason, *MapName);
 				return false;
 			}
 			if (ChildResult == EChildResult::Failed)
@@ -3213,7 +3210,8 @@ bool FAssetMoverPipeline::StageVerify(FString& OutDetail, bool& bOutSkipped)
 	return true;
 }
 
-FAssetMoverPipeline::EChildResult FAssetMoverPipeline::RunChild(const FString& Label, const FString& Arguments, int32& OutExitCode, FString& OutLogPath, const FString& ProgressPath)
+FAssetMoverPipeline::EChildResult FAssetMoverPipeline::RunChild(const FString& Label, const FString& Arguments, int32& OutExitCode,
+	FString& OutLogPath, FString& OutTimeoutReason, const FString& ProgressPath)
 {
 	OutLogPath = JobDir / TEXT("logs") / (Label + TEXT("-") + FGuid::NewGuid().ToString(EGuidFormats::Digits).Right(12) + TEXT(".log"));
 	const FString Executable = FPlatformProcess::ExecutablePath();
@@ -3262,13 +3260,18 @@ FAssetMoverPipeline::EChildResult FAssetMoverPipeline::RunChild(const FString& L
 		return EChildResult::Failed;
 	}
 
-	return WaitForChild(Process, ProcessId, Label, OutLogPath, ProgressPath, WorkerStallSeconds, OutExitCode);
+	return WaitForChild(Process, ProcessId, Label, OutLogPath, ProgressPath, Options.WorkerStallMinutes * 60.0, OutExitCode, OutTimeoutReason);
 }
 
 FAssetMoverPipeline::EChildResult FAssetMoverPipeline::WaitForChild(FProcHandle& Process, uint32 ProcessId, const FString& Label,
-	const FString& ChildLogPath, const FString& ProgressPath, double StallSeconds, int32& OutExitCode)
+	const FString& ChildLogPath, const FString& ProgressPath, double StallSeconds, int32& OutExitCode, FString& OutTimeoutReason)
 {
-	UE_LOG(LogAssetMover, Display, TEXT("[%s] running in process %u (log: %s)"), *Label, ProcessId, *ChildLogPath);
+	// Compiling shaders or loading one map can take several idle intervals. A repeated
+	// warning must still time out even if it keeps the log growing indefinitely.
+	const double LogOnlyLimit = 4.0 * StallSeconds;
+	OutTimeoutReason.Reset();
+	UE_LOG(LogAssetMover, Display, TEXT("[%s] running in process %u (idle limit %.1f s, log alone %.1f s, log: %s)"),
+		*Label, ProcessId, StallSeconds, LogOnlyLimit, *ChildLogPath);
 	const double Start = FPlatformTime::Seconds();
 	double LastLog = 0.0;
 	double LastLogFileCheck = 0.0;
@@ -3280,6 +3283,8 @@ FAssetMoverPipeline::EChildResult FAssetMoverPipeline::WaitForChild(FProcHandle&
 	bool bEndedHere = false;
 	bool bTimedOut = false;
 	double LastActivity = 0.0;
+	double LastPackageProgress = 0.0;
+	int64 LogBytes = 0;
 	int64 ProgressBytes = 0;
 	// Map verification runs several children from worker threads; only the game thread reports progress and draws.
 	const bool bShowProgress = IsInGameThread();
@@ -3297,6 +3302,7 @@ FAssetMoverPipeline::EChildResult FAssetMoverPipeline::WaitForChild(FProcHandle&
 			Pump();
 		}
 		const double Elapsed = FPlatformTime::Seconds() - Start;
+		const bool bCheckDeadline = Elapsed - LastActivity >= StallSeconds || Elapsed - LastPackageProgress >= LogOnlyLimit;
 		if (FinishedAt < 0.0)
 		{
 			const EProcessState State = GetProcessState(Process);
@@ -3309,7 +3315,7 @@ FAssetMoverPipeline::EChildResult FAssetMoverPipeline::WaitForChild(FProcHandle&
 				FinishedAt = Elapsed;
 				FinishedSign = TEXT("it set its exit code");
 			}
-			else if (Elapsed - LastLogFileCheck >= 5.0 || Elapsed - LastActivity >= StallSeconds)
+			else if (Elapsed - LastLogFileCheck >= 5.0 || bCheckDeadline)
 			{
 				LastLogFileCheck = Elapsed;
 				if (HasLogClosed(ChildLogPath))
@@ -3330,22 +3336,31 @@ FAssetMoverPipeline::EChildResult FAssetMoverPipeline::WaitForChild(FProcHandle&
 			LastLog = Elapsed;
 		}
 
-		// Each worker appends and flushes START/DONE records. Check its own file even on
-		// background verify threads. Repeated log messages are not package progress.
-		if (FinishedAt < 0.0 && (Elapsed - LastProgressRead >= 0.5 || Elapsed - LastActivity >= StallSeconds))
+		// Each child has its own files, including on parallel verify threads. Unreal's
+		// standalone ResavePackages writes only a log, with no START/DONE records.
+		if (FinishedAt < 0.0 && (Elapsed - LastProgressRead >= 0.5 || bCheckDeadline))
 		{
 			LastProgressRead = Elapsed;
+			const int64 CurrentLogBytes = IFileManager::Get().FileSize(*ChildLogPath);
+			if (CurrentLogBytes > LogBytes)
+			{
+				LogBytes = CurrentLogBytes;
+				LastActivity = Elapsed;
+			}
 			const int64 Bytes = ProgressPath.IsEmpty() ? 0 : IFileManager::Get().FileSize(*ProgressPath);
 			if (Bytes <= ProgressBytes)
 			{
-				if (Elapsed - LastActivity >= StallSeconds)
+				const bool bIdle = Elapsed - LastActivity >= StallSeconds;
+				if (bIdle || Elapsed - LastPackageProgress >= LogOnlyLimit)
 				{
+					OutTimeoutReason = AssetMover::Text::WorkerTimeout(Label, ChildLogPath, bIdle ? StallSeconds : LogOnlyLimit, !bIdle);
 					bTimedOut = true;
 					break;
 				}
 				continue;
 			}
 			ProgressBytes = Bytes;
+			LastPackageProgress = Elapsed;
 			LastActivity = Elapsed;
 			if (!bShowProgress)
 			{
@@ -3387,8 +3402,7 @@ FAssetMoverPipeline::EChildResult FAssetMoverPipeline::WaitForChild(FProcHandle&
 	{
 		if (bTimedOut)
 		{
-			UE_LOG(LogAssetMover, Warning, TEXT("[%s] no package progress for %.1f s. Stopping process %u. Log: %s"),
-				*Label, StallSeconds, ProcessId, *ChildLogPath);
+			UE_LOG(LogAssetMover, Warning, TEXT("%s Stopping process %u."), *OutTimeoutReason, ProcessId);
 		}
 		else
 		{
@@ -3478,7 +3492,8 @@ bool FAssetMoverPipeline::RunWorker(const FString& Label, const FString& Mode, c
 			WorkerMessage = AssetMover::Text::GetStageLabel(Progress.Stage);
 		}
 	}
-	const EChildResult ChildResult = RunChild(Label, Arguments, ExitCode, ChildLogPath, ProgressPath);
+	FString TimeoutReason;
+	const EChildResult ChildResult = RunChild(Label, Arguments, ExitCode, ChildLogPath, TimeoutReason, ProgressPath);
 	if (bShowProgress)
 	{
 		WorkerTotal = 0;
@@ -3487,8 +3502,7 @@ bool FAssetMoverPipeline::RunWorker(const FString& Label, const FString& Mode, c
 	{
 		// Do not accept even a complete-looking report or touch an interrupted save.
 		// Resume restores the snapshot before launching another saving worker.
-		AddError(FString::Printf(TEXT("The %s worker timed out after %.0f minutes without package progress. Check %s before resuming."),
-			*Label, WorkerStallSeconds / 60.0, *ChildLogPath));
+		AddError(MoveTemp(TimeoutReason));
 		return false;
 	}
 	if (ChildResult == EChildResult::Failed)

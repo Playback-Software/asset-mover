@@ -20,6 +20,9 @@ namespace AssetMover::Text
 	/** "ResaveAssets" -> "Resave assets". Unknown names come back unchanged. */
 	FString GetStageLabel(const FString& StageName);
 
+	/** Why a worker was stopped and where to check its last activity. */
+	FString WorkerTimeout(const FString& Label, const FString& LogPath, double LimitSeconds, bool bLogOnly);
+
 	/** "succeeded_with_warnings" -> "Moved, with warnings". */
 	FString GetStatusLabel(const FString& Status);
 

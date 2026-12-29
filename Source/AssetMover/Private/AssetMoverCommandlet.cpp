@@ -8,6 +8,7 @@
 #include "AssetMoverSettings.h"
 #include "AssetMoverTypes.h"
 #include "AssetMoverWorker.h"
+#include "Algo/AllOf.h"
 #include "HAL/CriticalSection.h"
 #include "Misc/Parse.h"
 
@@ -23,6 +24,7 @@ namespace
 		UE_LOG(LogAssetMover, Display, TEXT("  -run=AssetMover -Source=/Game/Pack -Destination=/Game/ThirdParty/Pack [-Replace] [-NoBackup] [-DryRun | -Preview] [-Relaunch] [-VerifyProcesses=2] [-IgnoreRunningEditors]"));
 		UE_LOG(LogAssetMover, Display, TEXT("  -run=AssetMover -Job=<path to job.json>   or   -Resume=<JobId> [-Retry | -RetryPackages=<path,path> | -Rollback]"));
 		UE_LOG(LogAssetMover, Display, TEXT("  -run=AssetMover -Batch=<manifest.json>   or   -ResumeBatch=<BatchId>"));
+		UE_LOG(LogAssetMover, Display, TEXT("  -WorkerStallMinutes=N overrides the project worker idle limit for this run (1 to 1440 minutes, default 30)."));
 		UE_LOG(LogAssetMover, Display, TEXT("  Add -Gui to a move or -Resume to show a progress window (people); leave it out for a console-only run (scripts and agents)."));
 		UE_LOG(LogAssetMover, Display, TEXT("  -run=AssetMover -ScanOrphans [-Quarantine] [-IgnoreRunningEditors]"));
 	}
@@ -100,6 +102,31 @@ int32 UAssetMoverCommandlet::Main(const FString& Params)
 		FParse::Value(Command, TEXT("ScanRoot="), ScanRoot);
 		FParse::Value(Command, TEXT("Snapshot="), Snapshot);
 		return AssetMover::RunWorker(WorkerMode, ListPath, ReportPath, ProgressPath, ScanRoot, Snapshot);
+	}
+
+	Options.WorkerStallMinutes = GetDefault<UAssetMoverSettings>()->WorkerStallMinutes;
+	// Parse a whole switch so a malformed or overflowing value cannot silently shorten a run.
+	const TCHAR* Cursor = Command;
+	FString Token;
+	while (FParse::Token(Cursor, Token, false))
+	{
+		if (Token.Equals(TEXT("-WorkerStallMinutes"), ESearchCase::IgnoreCase))
+		{
+			Options.WorkerStallMinutes = 0;
+			break;
+		}
+		if (Token.RemoveFromStart(TEXT("-WorkerStallMinutes="), ESearchCase::IgnoreCase))
+		{
+			Token = Token.TrimQuotes();
+			Options.WorkerStallMinutes = Token.Len() <= 4 && Algo::AllOf(Token, [](TCHAR C) { return FChar::IsDigit(C); })
+				? FCString::Atoi(*Token) : 0;
+			break;
+		}
+	}
+	if (Options.WorkerStallMinutes < 1 || Options.WorkerStallMinutes > 1440)
+	{
+		UE_LOG(LogAssetMover, Error, TEXT("WorkerStallMinutes must be a whole number from 1 to 1440. Use -WorkerStallMinutes=30 for the default."));
+		return 1;
 	}
 
 	// A run started from another run's window (Resume, Restore from backup) waits for that process to let go of the
@@ -368,8 +395,8 @@ int32 UAssetMoverCommandlet::Main(const FString& Params)
 	{
 		ProjectLock.Reset();
 		const bool bResume = FollowUp == EAssetMoverFollowUp::Resume;
-		const FString Arguments = FString::Printf(TEXT("-Resume=%s%s -AfterPid=%u%s%s"), *Job.JobId, bResume ? TEXT("") : TEXT(" -Rollback"),
-			FPlatformProcess::GetCurrentProcessId(), Job.bRelaunchEditor ? TEXT(" -Relaunch") : TEXT(""),
+		const FString Arguments = FString::Printf(TEXT("-Resume=%s%s -AfterPid=%u -WorkerStallMinutes=%d%s%s"), *Job.JobId, bResume ? TEXT("") : TEXT(" -Rollback"),
+			FPlatformProcess::GetCurrentProcessId(), Options.WorkerStallMinutes, Job.bRelaunchEditor ? TEXT(" -Relaunch") : TEXT(""),
 			Options.bIgnoreRunningEditors ? TEXT(" -IgnoreRunningEditors") : TEXT(""));
 		const FString LogName = FString::Printf(TEXT("%s-%s.log"), bResume ? TEXT("resume") : TEXT("rollback"), *FDateTime::UtcNow().ToString(TEXT("%Y%m%d-%H%M%S")));
 		uint32 ProcessId = 0;

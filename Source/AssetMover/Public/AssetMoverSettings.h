@@ -25,6 +25,10 @@ public:
 	UPROPERTY(config, EditAnywhere, Category = "Moving")
 	FDirectoryPath BackupDirectory;
 
+	/** Minutes a worker can go without package progress or log growth. Log output alone can extend a step to four times this limit. */
+	UPROPERTY(config, EditAnywhere, Category = "Moving", meta = (ClampMin = "1", ClampMax = "1440"))
+	int32 WorkerStallMinutes = 30;
+
 	/** Offer to move new top-level content folders, such as a pack the launcher or Fab just added. */
 	UPROPERTY(config, EditAnywhere, Category = "New folders")
 	bool bWatchForNewTopLevelFolders = true;

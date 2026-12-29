@@ -5,6 +5,7 @@
 #include "AssetMoverPipeline.h"
 #include "AssetMoverSettings.h"
 #include "AssetMoverText.h"
+#include "AssetMoverWorker.h"
 #include "Engine/Level.h"
 #include "HAL/PlatformFileManager.h"
 #include "HAL/PlatformProcess.h"
@@ -159,10 +160,12 @@ bool FAssetMoverChildTimeoutTest::RunTest(const FString& Parameters)
 	}
 	TestTrue(TEXT("recorded idle child"), RecordActiveChild(Pipeline.JobDir, ChildId, FPaths::GetCleanFilename(Exe), TEXT("idle")));
 	int32 ExitCode = 0;
+	FString TimeoutReason;
 	AddExpectedError(TEXT("no package progress"), EAutomationExpectedErrorFlags::Contains, 1);
 	const auto Result = Pipeline.WaitForChild(Child, ChildId, TEXT("idle"), Pipeline.JobDir / TEXT("idle.log"),
-		Pipeline.JobDir / TEXT("idle.progress"), 0.25, ExitCode);
+		Pipeline.JobDir / TEXT("idle.progress"), 0.25, ExitCode, TimeoutReason);
 	TestTrue(TEXT("idle child timed out"), Result == FAssetMoverPipeline::EChildResult::TimedOut);
+	TestTrue(TEXT("idle diagnostic includes the log and override"), TimeoutReason.Contains(TEXT("idle.log")) && TimeoutReason.Contains(TEXT("-WorkerStallMinutes")));
 	TestTrue(TEXT("timeout never returns success"), ExitCode != 0);
 	TestTrue(TEXT("child no longer running"), GetProcessState(ChildId) == EProcessState::Gone);
 	TestFalse(TEXT("cleared child marker"), FPaths::FileExists(Pipeline.JobDir / TEXT("active-children") / FString::Printf(TEXT("%u.pid"), ChildId)));
@@ -185,10 +188,60 @@ bool FAssetMoverChildTimeoutTest::RunTest(const FString& Parameters)
 	}
 	Pipeline.Observer = &Writer;
 	const auto ActiveResult = Pipeline.WaitForChild(Active, ChildId, TEXT("active"), Pipeline.JobDir / TEXT("active.log"),
-		Writer.Path, 0.5, ExitCode);
+		Writer.Path, 0.5, ExitCode, TimeoutReason);
 	Pipeline.Observer = nullptr;
 	TestTrue(TEXT("progress resets the stall limit"), ActiveResult == FAssetMoverPipeline::EChildResult::Completed);
 	TestEqual(TEXT("kept natural exit code"), ExitCode, 0);
+
+	// ResavePackages has no progress file. Long loads can also run between START and DONE.
+	Writer.Path = Pipeline.JobDir / TEXT("map.log");
+	FProcHandle Map = FPlatformProcess::CreateProc(Exe, Args, !PLATFORM_WINDOWS, true, true, &ChildId, 0, nullptr, nullptr);
+	if (!TestTrue(TEXT("started map child"), Map.IsValid()))
+	{
+		return false;
+	}
+	Pipeline.Observer = &Writer;
+	const auto MapResult = Pipeline.WaitForChild(Map, ChildId, TEXT("map"), Writer.Path, FString(), 1.25, ExitCode, TimeoutReason);
+	Pipeline.Observer = nullptr;
+	TestTrue(TEXT("log growth keeps a map resave alive"), MapResult == FAssetMoverPipeline::EChildResult::Completed);
+	TestEqual(TEXT("map exited naturally"), ExitCode, 0);
+
+	// A stuck worker can repeat a warning forever after START.
+	Writer.Path = Pipeline.JobDir / TEXT("noisy.log");
+	const FString StuckPath = Pipeline.JobDir / TEXT("noisy.progress");
+	TestTrue(TEXT("wrote initial start"), FFileHelper::SaveStringToFile(TEXT("START /Game/Example\n"), *StuckPath));
+	FProcHandle Noisy = FPlatformProcess::CreateProc(Exe, Args, !PLATFORM_WINDOWS, true, true, &ChildId, 0, nullptr, nullptr);
+	if (!TestTrue(TEXT("started noisy child"), Noisy.IsValid()))
+	{
+		return false;
+	}
+	AddExpectedError(TEXT("log activity alone"), EAutomationExpectedErrorFlags::Contains, 1);
+	Pipeline.Observer = &Writer;
+	const auto NoisyResult = Pipeline.WaitForChild(Noisy, ChildId, TEXT("noisy"), Writer.Path, StuckPath, 0.3, ExitCode, TimeoutReason);
+	Pipeline.Observer = nullptr;
+	TestTrue(TEXT("log alone cannot extend one package forever"), NoisyResult == FAssetMoverPipeline::EChildResult::TimedOut);
+	TestTrue(TEXT("reports the extension limit"), TimeoutReason.Contains(TEXT("log activity alone")) && TimeoutReason.Contains(TEXT("noisy.log")));
+	TestTrue(TEXT("noisy timeout never succeeds"), ExitCode != 0);
+	return true;
+}
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAssetMoverRehomeProgressTest, "AssetMover.Safety.RehomeProgress",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAssetMoverRehomeProgressTest::RunTest(const FString& Parameters)
+{
+	using namespace AssetMover;
+	// A map alone exercises the initial load without saving any actor packages.
+	const FString Dir = GetJobDirectory(MakeJobId());
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Dir, false, true); };
+	const FString List = Dir / TEXT("list.txt");
+	const FString Progress = Dir / TEXT("rehome.progress");
+	TestTrue(TEXT("wrote map list"), FFileHelper::SaveStringToFile(TEXT("/Engine/Maps/Entry\n"), *List));
+	TestEqual(TEXT("loaded map"), RunWorker(TEXT("rehome"), List, Dir / TEXT("report.json"), Progress,
+		TEXT("/Game/Example"), Dir / TEXT("snapshot")), 0);
+	TArray<FString> Lines;
+	TestTrue(TEXT("read progress"), FFileHelper::LoadFileToStringArray(Lines, *Progress));
+	TestTrue(TEXT("map load recorded before the actor loop"), Lines == TArray<FString>({ TEXT("START /Engine/Maps/Entry"), TEXT("DONE /Engine/Maps/Entry") }));
 	return true;
 }
 
@@ -199,6 +252,13 @@ bool FAssetMoverCommandletGuardTest::RunTest(const FString& Parameters)
 {
 	using namespace AssetMover;
 	UAssetMoverCommandlet* Commandlet = NewObject<UAssetMoverCommandlet>();
+	AddExpectedError(TEXT("WorkerStallMinutes must be"), EAutomationExpectedErrorFlags::Contains, 8);
+	for (const TCHAR* Invalid : { TEXT(""), TEXT("="), TEXT("=0"), TEXT("=60s"), TEXT("=-1"), TEXT("=1.5"), TEXT("=1441"), TEXT("=4294967297") })
+	{
+		TestEqual(TEXT("invalid timeout rejected"), Commandlet->Main(FString(TEXT("-ScanOrphans -WorkerStallMinutes")) + Invalid), 1);
+	}
+	TestEqual(TEXT("minimum timeout"), Commandlet->Main(TEXT("-ScanOrphans -WorkerStallMinutes=1")), 0);
+	TestEqual(TEXT("maximum timeout"), Commandlet->Main(TEXT("-ScanOrphans -WorkerStallMinutes=1440")), 0);
 	AddExpectedError(TEXT("Cannot quarantine files"), EAutomationExpectedErrorFlags::Contains, 2);
 	TestEqual(TEXT("preview cannot quarantine"), Commandlet->Main(TEXT("-Preview -ScanOrphans -Quarantine")), 1);
 	TestEqual(TEXT("dry run cannot quarantine"), Commandlet->Main(TEXT("-DryRun -ScanOrphans -Quarantine")), 1);

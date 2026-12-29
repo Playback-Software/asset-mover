@@ -242,6 +242,15 @@ namespace AssetMover
 		}
 
 		TUniquePtr<FArchive> Progress(ProgressPath.IsEmpty() ? nullptr : IFileManager::Get().CreateFileWriter(*ProgressPath, FILEWRITE_AllowRead));
+		auto WriteProgress = [&Progress](const TCHAR* Event, const FString& PackageName)
+		{
+			if (Progress && !PackageName.IsEmpty())
+			{
+				FTCHARToUTF8 Utf8(*FString::Printf(TEXT("%s %s\n"), Event, *PackageName));
+				Progress->Serialize(const_cast<void*>(static_cast<const void*>(Utf8.Get())), Utf8.Length());
+				Progress->Flush();
+			}
+		};
 		FLoadProblemCapture Capture;
 		GLog->AddOutputDevice(&Capture);
 
@@ -275,6 +284,7 @@ namespace AssetMover
 
 			FAssetMoverWorkerItem& MapItem = Report.Items.AddDefaulted_GetRef();
 			MapItem.PackageName = MapName;
+			WriteProgress(TEXT("START"), MapName);
 			LoadedThisCall.Reset();
 			Capture.Begin();
 			RehomeMap = MapName.IsEmpty() ? nullptr : LoadPackage(nullptr, *MapName, LOAD_None);
@@ -301,6 +311,7 @@ namespace AssetMover
 				MapItem.Result = TEXT("map_loaded");
 				RehomeMap->AddToRoot();
 			}
+			WriteProgress(TEXT("DONE"), MapName);
 		}
 
 		for (const FString& Line : Packages)
@@ -321,20 +332,13 @@ namespace AssetMover
 				continue;
 			}
 
-			if (Progress)
-			{
-				FTCHARToUTF8 Utf8(*FString::Printf(TEXT("START %s\n"), *PackageName));
-				Progress->Serialize(const_cast<void*>(static_cast<const void*>(Utf8.Get())), Utf8.Length());
-				Progress->Flush();
-			}
+			WriteProgress(TEXT("START"), PackageName);
 			bool bItemFinished = true;
 			ON_SCOPE_EXIT
 			{
-				if (Progress && bItemFinished)
+				if (bItemFinished)
 				{
-					FTCHARToUTF8 Utf8(*FString::Printf(TEXT("DONE %s\n"), *PackageName));
-					Progress->Serialize(const_cast<void*>(static_cast<const void*>(Utf8.Get())), Utf8.Length());
-					Progress->Flush();
+					WriteProgress(TEXT("DONE"), PackageName);
 				}
 			};
 
