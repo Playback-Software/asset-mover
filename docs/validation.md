@@ -2,6 +2,15 @@
 
 ## Changes since 0.2.0
 
+### Slow workers
+
+- All 31 automation tests passed on Linux with UE 5.8.4 (strict includes, no unity) and UE 5.9.0 (unity, engine built from source). The headless 5.8.4 editor logged SDL initialization warnings.
+- Regression tests cover a growing log without a progress file, a worker repeating output after one package start, the initial map load before updating actor files, and invalid command-line limits. The previous build stopped the simulated map resave early and left the initial map load out of the progress file.
+- On both engines, mesh moves used the project's 75-minute limit and then a 120-minute command-line override for both saving and verification. The first UE 5.8.4 mesh was read-only. Unreal refused the save, Asset Mover reported the warning, and rollback restored the bytes with write permission. The writable mesh resaved successfully.
+- On Linux with UE 5.9.0, a paused map resave hit a one-minute idle limit. The report gave the reason and log path, the process stopped and its snapshot remained. Resume restored the snapshot and retried with the requested 120-minute limit. The test project had ACL disabled, so the normal load checks discarded the resave after a missing compression settings warning. Rollback restored the map and configuration byte for byte.
+- With ACL enabled, the same map resave ran for 81 seconds with a 60-second idle limit. The worker wrote its own log between two pauses of 36 and 34 seconds. The resave was kept, verification passed and rollback restored the original bytes.
+- These tests use disposable projects and shortened time limits. They do not measure shader compilation times for large packs. Windows and macOS have not been tested with these changes.
+
 ### Nested links and stalled workers
 
 - On Linux, the two new regression tests failed before the fixes. All 30 automation tests passed after the fixes on UE 5.8.4 (strict includes, no unity) and UE 5.9.0 (unity, engine built from source). Test projects were isolated from game content.
