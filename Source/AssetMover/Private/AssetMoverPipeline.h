@@ -157,7 +157,7 @@ private:
 	FString FindOverlappingInterruptedRollback() const;
 	bool BuildPreview(FString& OutError);
 
-	bool BuildInventory(FString& OutError);
+	bool BuildInventory(const FString& RootDir, const TArray<FString>& Files, FString& OutError);
 	bool RunChild(const FString& Label, const FString& Arguments, int32& OutExitCode, FString& OutLogPath);
 	bool RunWorker(const FString& Label, const FString& Mode, const TArray<FString>& Packages, FAssetMoverWorkerReport& OutReport);
 

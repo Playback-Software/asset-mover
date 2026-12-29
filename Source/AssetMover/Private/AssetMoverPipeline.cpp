@@ -1506,12 +1506,22 @@ bool FAssetMoverPipeline::StagePreflight(FString& OutDetail, bool& bOutSkipped)
 		{ GetExternalActorsPath(Job.Destination), DestinationActorsDir },
 		{ GetExternalObjectsPath(Job.Destination), DestinationObjectsDir },
 	};
+	// Check all six trees before any registry scan or size estimate, even on resume with a cached inventory.
+	const bool bSourceExists = FileManager.DirectoryExists(*SourceDir);
+	const FString& InventoryRoot = bSourceExists ? SourceDir : DestinationDir;
+	TArray<FString> InventoryFiles;
 	for (const TPair<FString, FString>& Check : MountChecks)
 	{
 		FString MountError;
-		if (!IsDirectoryInsideMountContent(Check.Key, Check.Value, MountError))
+		TArray<FString> Files;
+		if (!IsDirectoryInsideMountContent(Check.Key, Check.Value, MountError)
+			|| (FileManager.DirectoryExists(*Check.Value) && !ListFilesWithoutLinks(Check.Value, Files, &MountError)))
 		{
 			Problems.Add(MountError);
+		}
+		else if (Check.Value.Equals(InventoryRoot, ESearchCase::CaseSensitive))
+		{
+			InventoryFiles = MoveTemp(Files);
 		}
 	}
 	for (const FString& DestinationPath : { DestinationDir, DestinationActorsDir, DestinationObjectsDir })
@@ -1562,7 +1572,6 @@ bool FAssetMoverPipeline::StagePreflight(FString& OutDetail, bool& bOutSkipped)
 			Problems.Add(FString::Printf(TEXT("The rollback of job %s did not finish and touches these folders. Run its rollback again first; if its report is missing or damaged, repair or delete %s. If it moved a plugin's content, enable that plugin first."), *InterruptedRollback, *GetJobDirectory(InterruptedRollback)));
 		}
 	}
-	const bool bSourceExists = FileManager.DirectoryExists(*SourceDir);
 	if (bMoveStarted)
 	{
 		if (!bSourceExists && !FileManager.DirectoryExists(*DestinationDir))
@@ -1658,7 +1667,7 @@ bool FAssetMoverPipeline::StagePreflight(FString& OutDetail, bool& bOutSkipped)
 	if (Inventory.Packages.IsEmpty() && Problems.IsEmpty())
 	{
 		FString InventoryError;
-		if (!BuildInventory(InventoryError))
+		if (!BuildInventory(InventoryRoot, InventoryFiles, InventoryError))
 		{
 			Problems.Add(InventoryError);
 		}
@@ -1756,12 +1765,10 @@ bool FAssetMoverPipeline::StagePreflight(FString& OutDetail, bool& bOutSkipped)
 	return true;
 }
 
-bool FAssetMoverPipeline::BuildInventory(FString& OutError)
+bool FAssetMoverPipeline::BuildInventory(const FString& RootDir, const TArray<FString>& Files, FString& OutError)
 {
-	// Before the move the pack is at the source; after it (a resumed run without an inventory) it is at the destination.
-	const bool bAtSource = IFileManager::Get().DirectoryExists(*SourceDir);
-	const FString Root = bAtSource ? Job.Source : Job.Destination;
-	const FString RootDir = bAtSource ? SourceDir : DestinationDir;
+	const bool bAtSource = RootDir.Equals(SourceDir, ESearchCase::CaseSensitive);
+	const FString& Root = bAtSource ? Job.Source : Job.Destination;
 
 	IAssetRegistry& AssetRegistry = FModuleManager::LoadModuleChecked<FAssetRegistryModule>(TEXT("AssetRegistry")).Get();
 	AssetRegistry.ScanPathsSynchronous({ Root }, true);
@@ -1781,8 +1788,6 @@ bool FAssetMoverPipeline::BuildInventory(FString& OutError)
 	}
 
 	Inventory = FAssetMoverInventory();
-	TArray<FString> Files;
-	IFileManager::Get().FindFilesRecursive(Files, *RootDir, TEXT("*"), true, false);
 	for (FString File : Files)
 	{
 		FPaths::NormalizeFilename(File);

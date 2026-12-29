@@ -1442,20 +1442,7 @@ namespace AssetMover
 
 	int32 CountNonMetadataFiles(const FString& Directory)
 	{
-		int32 Count = 0;
-		if (!IFileManager::Get().DirectoryExists(*Directory))
-		{
-			return 0;
-		}
-		IFileManager::Get().IterateDirectoryStatRecursively(*Directory, [&Count](const TCHAR* Path, const FFileStatData& StatData)
-		{
-			if (!StatData.bIsDirectory && !IsOsMetadataFilename(Path))
-			{
-				++Count;
-			}
-			return true;
-		});
-		return Count;
+		return GetNonMetadataDirStats(Directory).Files;
 	}
 
 	bool BuildBackupManifest(const FString& BackupDir, const TArray<FString>& Subdirs, FAssetMoverBackupManifest& OutManifest, FString& OutError)
@@ -1476,7 +1463,10 @@ namespace AssetMover
 				return false;
 			}
 			TArray<FString> Found;
-			Files.FindFilesRecursive(Found, *SubdirFull, TEXT("*"), true, false);
+			if (!ListFilesWithoutLinks(SubdirFull, Found, &OutError))
+			{
+				return false;
+			}
 			Found.Sort();
 			for (const FString& File : Found)
 			{
@@ -1509,8 +1499,16 @@ namespace AssetMover
 
 	namespace
 	{
-		bool ListFilesStrictNoFollow(const FString& Directory, TArray<FString>& OutFiles)
+		bool ListFilesStrictNoFollow(const FString& Directory, TArray<FString>& OutFiles, FString* OutError = nullptr)
 		{
+			auto Reject = [OutError](const FString& Path)
+			{
+				if (OutError)
+				{
+					*OutError = FString::Printf(TEXT("Cannot safely read %s. Remove symbolic links and junctions and check file permissions."), *Path);
+				}
+				return false;
+			};
 #if PLATFORM_WINDOWS
 			FString Clean = FPaths::ConvertRelativePathToFull(Directory);
 			FPaths::NormalizeDirectoryName(Clean);
@@ -1521,7 +1519,7 @@ namespace AssetMover
 				|| IsWinReparseLinkOrJunction(WinPath, Attrs)
 				|| (Attrs & FILE_ATTRIBUTE_DIRECTORY) == 0)
 			{
-				return false;
+				return Reject(Directory);
 			}
 
 			WIN32_FIND_DATAW FindData;
@@ -1529,7 +1527,7 @@ namespace AssetMover
 			HANDLE FindHandle = FindFirstFileW(*SearchPattern, &FindData);
 			if (FindHandle == INVALID_HANDLE_VALUE)
 			{
-				return GetLastError() == ERROR_FILE_NOT_FOUND;
+				return GetLastError() == ERROR_FILE_NOT_FOUND || Reject(Directory);
 			}
 
 			TArray<FString> Subdirs;
@@ -1545,7 +1543,7 @@ namespace AssetMover
 						&& (FindData.dwReserved0 == 0 || IsLinkOrJunctionReparseTag(FindData.dwReserved0))))
 				{
 					FindClose(FindHandle);
-					return false;
+					return Reject(Clean / FindData.cFileName);
 				}
 				const FString ChildPath = Clean / FindData.cFileName;
 				if ((FindData.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)
@@ -1563,12 +1561,12 @@ namespace AssetMover
 			FindClose(FindHandle);
 			if (IterErr != ERROR_NO_MORE_FILES)
 			{
-				return false;
+				return Reject(Directory);
 			}
 
 			for (const FString& Subdir : Subdirs)
 			{
-				if (!ListFilesStrictNoFollow(Subdir, OutFiles))
+				if (!ListFilesStrictNoFollow(Subdir, OutFiles, OutError))
 				{
 					return false;
 				}
@@ -1583,19 +1581,19 @@ namespace AssetMover
 			}
 			if (Clean.IsEmpty())
 			{
-				return false;
+				return Reject(Directory);
 			}
 			const FTCHARToUTF8 PathUtf8(*Clean);
 			struct stat DirStat;
 			if (lstat(PathUtf8.Get(), &DirStat) != 0 || S_ISLNK(DirStat.st_mode) || !S_ISDIR(DirStat.st_mode))
 			{
-				return false;
+				return Reject(Directory);
 			}
 
 			DIR* Dir = opendir(PathUtf8.Get());
 			if (!Dir)
 			{
-				return false;
+				return Reject(Directory);
 			}
 			TArray<FString> ChildNames;
 			for (;;)
@@ -1614,7 +1612,7 @@ namespace AssetMover
 			const int ReadErr = errno;
 			if (closedir(Dir) != 0 || ReadErr != 0)
 			{
-				return false;
+				return Reject(Directory);
 			}
 
 			for (const FString& ChildName : ChildNames)
@@ -1624,11 +1622,11 @@ namespace AssetMover
 				struct stat ChildStat;
 				if (lstat(ChildUtf8.Get(), &ChildStat) != 0 || S_ISLNK(ChildStat.st_mode))
 				{
-					return false;
+					return Reject(ChildPath);
 				}
 				if (S_ISDIR(ChildStat.st_mode))
 				{
-					if (!ListFilesStrictNoFollow(ChildPath, OutFiles))
+					if (!ListFilesStrictNoFollow(ChildPath, OutFiles, OutError))
 					{
 						return false;
 					}
@@ -1639,14 +1637,14 @@ namespace AssetMover
 				}
 				else
 				{
-					return false;
+					return Reject(ChildPath);
 				}
 			}
 			return true;
 #else
 			if (!IFileManager::Get().DirectoryExists(*Directory))
 			{
-				return false;
+				return Reject(Directory);
 			}
 			IFileManager::Get().FindFilesRecursive(OutFiles, *Directory, TEXT("*"), true, false, false);
 			return true;
@@ -1798,37 +1796,32 @@ namespace AssetMover
 		return true;
 	}
 
-	FDirStats GetDirStats(const FString& Directory)
+	// The editor asks for sizes before preflight. Never descend through a link even for an estimate.
+	static FDirStats MeasureFiles(const TArray<FString>& Files, bool bSkipMetadata = false)
 	{
 		FDirStats Stats;
-		if (!IFileManager::Get().DirectoryExists(*Directory))
+		for (const FString& File : Files)
 		{
-			return Stats;
-		}
-		IFileManager::Get().IterateDirectoryStatRecursively(*Directory, [&Stats](const TCHAR*, const FFileStatData& StatData)
-		{
-			if (!StatData.bIsDirectory)
+			if (!bSkipMetadata || !IsOsMetadataFilename(File))
 			{
 				++Stats.Files;
-				Stats.Bytes += StatData.FileSize;
+				Stats.Bytes += FMath::Max<int64>(0, IFileManager::Get().FileSize(*File));
 			}
-			return true;
-		});
+		}
 		return Stats;
+	}
+
+	FDirStats GetDirStats(const FString& Directory)
+	{
+		TArray<FString> Files;
+		return ListFilesWithoutLinks(Directory, Files) ? MeasureFiles(Files) : FDirStats();
 	}
 
 	bool DirectoryHasFiles(const FString& Directory)
 	{
-		bool bFound = false;
-		if (IFileManager::Get().DirectoryExists(*Directory))
-		{
-			IFileManager::Get().IterateDirectoryRecursively(*Directory, [&bFound](const TCHAR*, bool bIsDirectory)
-			{
-				bFound = !bIsDirectory;
-				return !bFound;
-			});
-		}
-		return bFound;
+		// An unreadable or linked tree cannot be treated as empty.
+		TArray<FString> Files;
+		return IFileManager::Get().DirectoryExists(*Directory) && (!ListFilesWithoutLinks(Directory, Files) || !Files.IsEmpty());
 	}
 
 	bool CopyDirectory(const FString& From, const FString& To, FString& OutError)
@@ -1844,14 +1837,31 @@ namespace AssetMover
 			OutError = FString::Printf(TEXT("Cannot copy to %s: it already exists."), *To);
 			return false;
 		}
+		// Recheck here: a snapshot or a resumed copy can run independently of pack preflight.
+		TArray<FString> Files;
+		if (!ListFilesWithoutLinks(From, Files, &OutError))
+		{
+			return false;
+		}
+		Files.Reset();
 		PlatformFile.CreateDirectoryTree(*To);
 		if (!PlatformFile.CopyDirectoryTree(*To, *From, false))
 		{
 			OutError = FString::Printf(TEXT("Copying %s to %s failed."), *From, *To);
 			return false;
 		}
-		const FDirStats Source = GetDirStats(From);
-		const FDirStats Copy = GetDirStats(To);
+		// Compare both trees after the copy to catch files added or resized during it.
+		if (!ListFilesWithoutLinks(From, Files, &OutError))
+		{
+			return false;
+		}
+		const FDirStats Source = MeasureFiles(Files);
+		Files.Reset();
+		if (!ListFilesWithoutLinks(To, Files, &OutError))
+		{
+			return false;
+		}
+		const FDirStats Copy = MeasureFiles(Files);
 		if (Source.Files != Copy.Files || Source.Bytes != Copy.Bytes)
 		{
 			OutError = FString::Printf(TEXT("Copy of %s is incomplete: %d files / %lld bytes versus %d / %lld."),
@@ -1974,18 +1984,8 @@ namespace AssetMover
 
 	FDirStats GetNonMetadataDirStats(const FString& Directory)
 	{
-		FDirStats Stats;
-		TArray<FString> Found;
-		IFileManager::Get().FindFilesRecursive(Found, *Directory, TEXT("*"), true, false);
-		for (const FString& File : Found)
-		{
-			if (!IsOsMetadataFilename(File))
-			{
-				++Stats.Files;
-				Stats.Bytes += FMath::Max<int64>(0, IFileManager::Get().FileSize(*File));
-			}
-		}
-		return Stats;
+		TArray<FString> Files;
+		return ListFilesWithoutLinks(Directory, Files) ? MeasureFiles(Files, true) : FDirStats();
 	}
 
 	const TCHAR* const StoppedBeforeStartDetail = TEXT("Stopped before it began.");
@@ -2317,9 +2317,9 @@ namespace AssetMover
 		return FString();
 	}
 
-	bool ListFilesWithoutLinks(const FString& Directory, TArray<FString>& OutFiles)
+	bool ListFilesWithoutLinks(const FString& Directory, TArray<FString>& OutFiles, FString* OutError)
 	{
-		return ListFilesStrictNoFollow(Directory, OutFiles);
+		return ListFilesStrictNoFollow(Directory, OutFiles, OutError);
 	}
 
 	bool HasLinkedPathComponent(const FString& Path, const FString& StopAt)

@@ -19,7 +19,7 @@ Asset Mover runs package loads and saves in isolated Unreal processes and checkp
 | Stage | What happens |
 |---|---|
 | WaitForEditor | Waits for the editor that started the job to close. |
-| Preflight | Refuses to start if an editor is running, either path is not this project's content, the destination exists (unless replacing), a map named like the folder shares its actor folder, a redirect conflicts or would chain, `Package.Relocation` is on, or the backup will not fit. Records an inventory: packages, classes, maps, VFX, actor and object files. |
+| Preflight | Refuses to start if an editor is running, either path is outside this project's content, a source or destination tree (including external actors and objects) contains a symbolic link or junction, the destination exists (unless replacing), a map named like the folder shares its actor folder, a redirect conflicts or would chain, `Package.Relocation` is on, or the backup will not fit. Records an inventory: packages, classes, maps, VFX, actor and object files. |
 | Backup | Copies the pack and its actor/object folders (and anything being replaced) to `Saved/AssetMover/Backups/<job>`, then compares file counts and sizes. |
 | ClearDestination | For a replace (a pack update), removes the previous copy after the backup. |
 | Move | Renames the content, external actor, and external object folders. When a rename crosses volumes, it compares file hashes before publishing the copy and retiring the original. |

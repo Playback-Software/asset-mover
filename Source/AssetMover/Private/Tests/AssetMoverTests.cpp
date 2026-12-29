@@ -68,6 +68,68 @@ bool FAssetMoverValidateMoveTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+#if PLATFORM_UNIX || PLATFORM_MAC
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAssetMoverNestedLinkTest, "AssetMover.Safety.NestedLink",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAssetMoverNestedLinkTest::RunTest(const FString& Parameters)
+{
+	using namespace AssetMover;
+	FAssetMoverJob Job;
+	Job.JobId = MakeJobId();
+	Job.Source = TEXT("/Game/_AMLink") + FGuid::NewGuid().ToString(EGuidFormats::Digits);
+	Job.Destination = Job.Source + TEXT("Moved");
+	Job.bDryRun = true;
+	FString Pack;
+	if (!TestTrue(TEXT("mapped pack"), ContentPathToDirectory(Job.Source, Pack)))
+	{
+		return false;
+	}
+	const FString JobDir = GetJobDirectory(Job.JobId);
+	const FString Target = FPaths::ConvertRelativePathToFull(JobDir / TEXT("outside"));
+	const FString Link = Pack / TEXT("Nested/LinkedFolder");
+	const FString Copy = JobDir / TEXT("copy");
+	IFileManager& Files = IFileManager::Get();
+	ON_SCOPE_EXIT
+	{
+		unlink(TCHAR_TO_UTF8(*Link));
+		Files.DeleteDirectory(*Pack, false, true);
+		Files.DeleteDirectory(*JobDir, false, true);
+	};
+	Files.MakeDirectory(*FPaths::GetPath(Link), true);
+	Files.MakeDirectory(*Target, true);
+	TestTrue(TEXT("wrote outside file"), FFileHelper::SaveStringToFile(TEXT("foreign"), *(Target / TEXT("outside.txt"))));
+	if (!TestEqual(TEXT("created link inside pack"), symlink(TCHAR_TO_UTF8(*Target), TCHAR_TO_UTF8(*Link)), 0))
+	{
+		return false;
+	}
+
+	FAssetMoverRunOptions Options;
+	Options.bIgnoreRunningEditors = true;
+	FAssetMoverPipeline Pipeline(Job, Options);
+	AddExpectedError(TEXT("Cannot safely read .*LinkedFolder"), EAutomationExpectedErrorFlags::Contains, 2);
+	AddExpectedError(TEXT("Asset Mover job"), EAutomationExpectedErrorFlags::Contains, 1);
+	TestEqual(TEXT("preflight refused pack"), Pipeline.Run(), 1);
+	TestTrue(TEXT("preflight named the nested link"), FString::Join(Pipeline.GetReport().Errors, TEXT(" ")).Contains(Link));
+	TestEqual(TEXT("size check excludes outside file"), GetDirStats(Pack).Files, 0);
+	FString Error;
+	TestFalse(TEXT("backup refuses linked subtree"), CopyDirectory(Pack, Copy, Error));
+	TestTrue(TEXT("copy error names link"), Error.Contains(Link));
+	TestFalse(TEXT("no partial backup created"), Files.DirectoryExists(*Copy));
+
+	// A cycle must also stop at the link itself, without descending into it.
+	const FString Loop = Target / TEXT("Loop");
+	if (TestEqual(TEXT("created cycle"), symlink(TCHAR_TO_UTF8(*Target), TCHAR_TO_UTF8(*Loop)), 0))
+	{
+		ON_SCOPE_EXIT { unlink(TCHAR_TO_UTF8(*Loop)); };
+		TArray<FString> Listed;
+		TestFalse(TEXT("cycle refused"), ListFilesWithoutLinks(Target, Listed, &Error));
+		TestTrue(TEXT("cycle error names link"), Error.Contains(Loop));
+	}
+	return true;
+}
+#endif
+
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAssetMoverCommandletGuardTest, "AssetMover.Safety.CommandletGuards",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
 

@@ -269,7 +269,7 @@ namespace AssetMover
 	 */
 	FString FindInterruptedRollbackOverlap(const FString& Source, const FString& Destination, const FString& ExcludeJobId, const FAssetMoverReport* ThisReport = nullptr);
 	/** Lists every file under Directory; fails if the tree contains a symbolic link, reparse point, or unreadable entry. */
-	bool ListFilesWithoutLinks(const FString& Directory, TArray<FString>& OutFiles);
+	bool ListFilesWithoutLinks(const FString& Directory, TArray<FString>& OutFiles, FString* OutError = nullptr);
 	/** True when Path, or any folder between it and StopAt (inclusive), is a symlink or reparse point; also true when Path is not under StopAt. */
 	bool HasLinkedPathComponent(const FString& Path, const FString& StopAt);
 	/** True when every file currently in SubsetDir also exists in SupersetDir with identical content (and SupersetDir contains no links). */
