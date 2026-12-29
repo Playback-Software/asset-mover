@@ -2,9 +2,19 @@
 
 ## Changes since 0.2.0
 
-Checked on Linux with UE 5.8.4. The Windows results below apply to 0.2.0.
+### Nested links and stalled workers
 
-- **UE 5.9.0, Linux, engine built from source:** a unity build with no warnings and all 28 automation tests, the same as on 5.8.4. Real moves, the progress window and Windows have not been tried on 5.9.
+- On Linux, the two new regression tests failed before the fixes. All 30 automation tests passed after the fixes on UE 5.8.4 (strict includes, no unity) and UE 5.9.0 (unity, engine built from source). Test projects were isolated from game content.
+- The link test checks a folder that points outside the pack and a directory cycle. The timeout test uses a short limit to check that an idle process stops and that a worker making progress can run longer than the limit.
+- On both engines, command-line dry runs and previews identified the exact links in the source, replacement, external actors and external objects. After removing the links, a replacement move and rollback restored the original SHA-256 hashes of both meshes, a text file and `DefaultEngine.ini`.
+- On UE 5.9.0, a test build paused a worker immediately after it took a package snapshot and shortened the stall limit to 25 seconds. The stage failed, the child stopped, and the snapshot and original bytes remained intact. With the normal build, Resume succeeded and rollback restored the original file hash.
+- Windows and macOS have not been tested with these changes.
+
+### Earlier checks
+
+Checked on Linux with UE 5.8.4 unless otherwise noted. The Windows results below apply to 0.2.0.
+
+- A UE 5.9.0 unity build from source compiled without warnings and passed the original 28 tests.
 - The strict build and the unity build compiled without warnings. All 28 automation tests passed twice in the same project with the strict build and once with the unity build. All three runs left `DefaultEngine.ini` unchanged and left no test files or links under `Content` or `Saved/AssetMover`.
 - A replacement move and rollback in a Blueprint-only project with `Saved/AssetMover` on a separate volume. The source mesh, a matching `.fbx` test file, the replaced mesh and `DefaultEngine.ini` all matched their original SHA-256 hashes. The files parked during rollback also matched the moved copies.
 - A simulated interrupted replacement with `clear-started.txt` and no `report.json`. The command-line resume returned 1 without creating a new report. Checksums for both backups, the source files, job description, markers and project configuration stayed the same.
