@@ -12,6 +12,12 @@ Asset Mover does not wait for such a process:
 
 The job's own process can stick the same way after it finishes. A final `status` in `report.json` records the job outcome and lets a script stop waiting for engine teardown.
 
+## Workers that stop making progress
+
+A worker gets 30 minutes to start or finish a package. Each new start or completion resets its timer, including during parallel verification. A map resave runs in its own process with one map and gets 30 minutes in total. A single slow package can hit this limit.
+
+On timeout, Asset Mover tries to stop the child, fails the stage and keeps any recovery snapshot. The report names the log to check before you resume. If the child is still running, its process marker stays in place and the editor will not reopen automatically.
+
 ## If you run a watchdog
 
 Only end processes whose exit code is already set (`GetExitCodeProcess` is not 259), and end them with that same code. `TerminateProcess(h, 1)` on a finished resave used to make the job put the map back as if the resave had failed.

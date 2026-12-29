@@ -7,6 +7,7 @@
 #include "AssetMoverText.h"
 #include "Engine/Level.h"
 #include "HAL/PlatformFileManager.h"
+#include "HAL/PlatformProcess.h"
 #include "Interfaces/IPluginManager.h"
 #include "Misc/AutomationTest.h"
 #include "Misc/FileHelper.h"
@@ -129,6 +130,67 @@ bool FAssetMoverNestedLinkTest::RunTest(const FString& Parameters)
 	return true;
 }
 #endif
+
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAssetMoverChildTimeoutTest, "AssetMover.Safety.ChildTimeout",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)
+
+bool FAssetMoverChildTimeoutTest::RunTest(const FString& Parameters)
+{
+	using namespace AssetMover;
+	FAssetMoverJob Job;
+	Job.JobId = MakeJobId();
+	FAssetMoverPipeline Pipeline(Job, FAssetMoverRunOptions());
+	Pipeline.JobDir = GetJobDirectory(Job.JobId);
+	ON_SCOPE_EXIT { IFileManager::Get().DeleteDirectory(*Pipeline.JobDir, false, true); };
+
+	// This process will exit on its own even if the timeout is broken.
+	uint32 ChildId = 0;
+#if PLATFORM_WINDOWS
+	const TCHAR* Exe = TEXT("C:\\Windows\\System32\\PING.EXE");
+	const TCHAR* Args = TEXT("-n 4 127.0.0.1");
+#else
+	const TCHAR* Exe = TEXT("/bin/sleep");
+	const TCHAR* Args = TEXT("3");
+#endif
+	FProcHandle Child = FPlatformProcess::CreateProc(Exe, Args, !PLATFORM_WINDOWS, true, true, &ChildId, 0, nullptr, nullptr);
+	if (!TestTrue(TEXT("started idle child"), Child.IsValid()))
+	{
+		return false;
+	}
+	TestTrue(TEXT("recorded idle child"), RecordActiveChild(Pipeline.JobDir, ChildId, FPaths::GetCleanFilename(Exe), TEXT("idle")));
+	int32 ExitCode = 0;
+	AddExpectedError(TEXT("no package progress"), EAutomationExpectedErrorFlags::Contains, 1);
+	const auto Result = Pipeline.WaitForChild(Child, ChildId, TEXT("idle"), Pipeline.JobDir / TEXT("idle.log"),
+		Pipeline.JobDir / TEXT("idle.progress"), 0.25, ExitCode);
+	TestTrue(TEXT("idle child timed out"), Result == FAssetMoverPipeline::EChildResult::TimedOut);
+	TestTrue(TEXT("timeout never returns success"), ExitCode != 0);
+	TestTrue(TEXT("child no longer running"), GetProcessState(ChildId) == EProcessState::Gone);
+	TestFalse(TEXT("cleared child marker"), FPaths::FileExists(Pipeline.JobDir / TEXT("active-children") / FString::Printf(TEXT("%u.pid"), ChildId)));
+
+	// Drive progress from the observer while the child outlives several stall intervals.
+	struct FProgressWriter : IAssetMoverRunObserver
+	{
+		FString Path;
+		virtual void Tick() override
+		{
+			FFileHelper::SaveStringToFile(TEXT("START /Game/Example\n"), *Path, FFileHelper::EEncodingOptions::ForceUTF8WithoutBOM,
+				&IFileManager::Get(), FILEWRITE_Append);
+		}
+	} Writer;
+	Writer.Path = Pipeline.JobDir / TEXT("active.progress");
+	FProcHandle Active = FPlatformProcess::CreateProc(Exe, Args, !PLATFORM_WINDOWS, true, true, &ChildId, 0, nullptr, nullptr);
+	if (!TestTrue(TEXT("started active child"), Active.IsValid()))
+	{
+		return false;
+	}
+	Pipeline.Observer = &Writer;
+	const auto ActiveResult = Pipeline.WaitForChild(Active, ChildId, TEXT("active"), Pipeline.JobDir / TEXT("active.log"),
+		Writer.Path, 0.5, ExitCode);
+	Pipeline.Observer = nullptr;
+	TestTrue(TEXT("progress resets the stall limit"), ActiveResult == FAssetMoverPipeline::EChildResult::Completed);
+	TestEqual(TEXT("kept natural exit code"), ExitCode, 0);
+	return true;
+}
 
 IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAssetMoverCommandletGuardTest, "AssetMover.Safety.CommandletGuards",
 	EAutomationTestFlags::EditorContext | EAutomationTestFlags::ProductFilter)

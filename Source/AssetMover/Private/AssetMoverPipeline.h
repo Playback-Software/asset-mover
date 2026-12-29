@@ -158,7 +158,12 @@ private:
 	bool BuildPreview(FString& OutError);
 
 	bool BuildInventory(const FString& RootDir, const TArray<FString>& Files, FString& OutError);
-	bool RunChild(const FString& Label, const FString& Arguments, int32& OutExitCode, FString& OutLogPath);
+
+	friend class FAssetMoverChildTimeoutTest;
+	enum class EChildResult { Failed, Completed, TimedOut };
+	EChildResult RunChild(const FString& Label, const FString& Arguments, int32& OutExitCode, FString& OutLogPath, const FString& ProgressPath = FString());
+	EChildResult WaitForChild(FProcHandle& Process, uint32 ProcessId, const FString& Label, const FString& ChildLogPath,
+		const FString& ProgressPath, double StallSeconds, int32& OutExitCode);
 	bool RunWorker(const FString& Label, const FString& Mode, const TArray<FString>& Packages, FAssetMoverWorkerReport& OutReport);
 
 	/**
@@ -201,7 +206,6 @@ private:
 	/** The stages this run goes through, in order, for progress: the move's, or the rollback's. */
 	const TArray<FString>* StageNames = nullptr;
 	/** Set while a worker runs, so the wait loop can read how far it got. */
-	FString WorkerProgressPath;
 	int32 WorkerTotal = 0;
 	FString WorkerMessage;
 	FAssetMoverInventory Inventory;
