@@ -2,6 +2,11 @@
 
 ## Changes since 0.2.0
 
+### Windows builds and worker timeouts
+
+- MSVC rejected the `LogPath` parameter in `WorkerTimeout` because Unreal declares a log category with the same name (C4459). After renaming the parameter, MSVC 14.44 compiled and linked the plugin on UE 5.8.4 (Epic installation, no unity or precompiled headers) and UE 5.9.0 (source build, unity).
+- All 30 Windows automation tests passed on each engine, including the worker timeout and initial map load checks. All 31 passed on each engine on Linux. The nested symbolic link test runs only on Unix and macOS.
+
 ### Slow workers
 
 - All 31 automation tests passed on Linux with UE 5.8.4 (strict includes, no unity) and UE 5.9.0 (unity, engine built from source). The headless 5.8.4 editor logged SDL initialization warnings.
@@ -9,7 +14,7 @@
 - On both engines, mesh moves used the project's 75-minute limit and then a 120-minute command-line override for both saving and verification. The first UE 5.8.4 mesh was read-only. Unreal refused the save, Asset Mover reported the warning, and rollback restored the bytes with write permission. The writable mesh resaved successfully.
 - On Linux with UE 5.9.0, a paused map resave hit a one-minute idle limit. The report gave the reason and log path, the process stopped and its snapshot remained. Resume restored the snapshot and retried with the requested 120-minute limit. The test project had ACL disabled, so the normal load checks discarded the resave after a missing compression settings warning. Rollback restored the map and configuration byte for byte.
 - With ACL enabled, the same map resave ran for 81 seconds with a 60-second idle limit. The worker wrote its own log between two pauses of 36 and 34 seconds. The resave was kept, verification passed and rollback restored the original bytes.
-- These tests use disposable projects and shortened time limits. They do not measure shader compilation times for large packs. Windows and macOS have not been tested with these changes.
+- These tests use disposable projects and shortened time limits. They do not measure shader compilation times for large packs. The manual move and recovery checks above ran on Linux.
 
 ### Nested links and stalled workers
 
@@ -17,7 +22,7 @@
 - The link test checks a folder that points outside the pack and a directory cycle. The timeout test uses a short limit to check that an idle process stops and that a worker making progress can run longer than the limit.
 - On both engines, command-line dry runs and previews identified the exact links in the source, replacement, external actors and external objects. After removing the links, a replacement move and rollback restored the original SHA-256 hashes of both meshes, a text file and `DefaultEngine.ini`.
 - On UE 5.9.0, a test build paused a worker immediately after it took a package snapshot and shortened the stall limit to 25 seconds. The stage failed, the child stopped, and the snapshot and original bytes remained intact. With the normal build, Resume succeeded and rollback restored the original file hash.
-- Windows and macOS have not been tested with these changes.
+- The manual checks above ran on Linux. Windows junction handling and macOS remain untested.
 
 ### Earlier checks
 
