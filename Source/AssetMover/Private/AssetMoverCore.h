@@ -190,6 +190,13 @@ namespace AssetMover
 	/** Builds a per-file size + MD5 manifest across Subdirs under BackupDir (ignoring OS metadata files). */
 	bool BuildBackupManifest(const FString& BackupDir, const TArray<FString>& Subdirs, FAssetMoverBackupManifest& OutManifest, FString& OutError);
 
+	/**
+	 * Builds a per-file size + MD5 manifest of several folders (read only). Each entry's RelativePath starts with the folder's label,
+	 * for example "Content/Meshes/Rock.uasset". A folder that does not exist contributes nothing. Links are never followed: a folder
+	 * holding one makes this fail, like BuildBackupManifest.
+	 */
+	bool BuildFolderManifest(const TArray<TPair<FString, FString>>& LabelledFolders, FAssetMoverBackupManifest& OutManifest, FString& OutError);
+
 	/** Verifies every file in Manifest still exists under BackupDir with its exact size and MD5 hash, and rejects unexpected non-metadata files or unrecorded restore folders. */
 	bool VerifyBackupManifest(const FString& BackupDir, const FAssetMoverBackupManifest& Manifest, FString& OutError, const TArray<FString>* AllowedSubdirs = nullptr);
 

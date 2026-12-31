@@ -29,6 +29,8 @@ public class AssetMover : ModuleRules
 			// IPluginManager, to keep backups out of the Content folders of plugins that are not enabled.
 			"Projects",
 			"Settings",
+			// ISourceControlModule, to read (never change) the state of the files a move touches.
+			"SourceControl",
 			"Slate",
 			"SlateCore",
 			// Draws the progress window in the -run=AssetMover process, where the engine's renderer is off.

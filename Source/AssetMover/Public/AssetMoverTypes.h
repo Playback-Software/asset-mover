@@ -3,6 +3,41 @@
 #include "CoreMinimal.h"
 #include "AssetMoverTypes.generated.h"
 
+/** What a Replace does when the destination holds files that changed since the last move recorded them (-LocalChanges=). */
+UENUM()
+enum class EAssetMoverLocalChangesPolicy : uint8
+{
+	/** Report locally modified, added and deleted files and carry on. */
+	Warn,
+	/** Refuse to replace a destination whose files changed since the last move. */
+	Block,
+	/** Do not compare the destination with its recorded baseline. */
+	Allow,
+};
+
+/** Which platforms' file naming rules the projected paths are checked against (-Portability=). */
+UENUM()
+enum class EAssetMoverPortabilityTarget : uint8
+{
+	/** The platform that runs the job. */
+	Native,
+	Win64,
+	Linux,
+	/** Windows and Linux. */
+	Both,
+};
+
+/** How hard preflight looks at source control state (-SourceControl=). It never checks out, locks, reverts or submits anything. */
+UENUM()
+enum class EAssetMoverSourceControlMode : uint8
+{
+	Off,
+	/** Report what the provider says; unknown state is a warning. */
+	Check,
+	/** Refuse when a file is locked elsewhere, read-only, or its state cannot be read. */
+	Require,
+};
+
 /** One move request. Written by the editor or the command line, read by the headless run. */
 USTRUCT()
 struct ASSETMOVER_API FAssetMoverJob
@@ -138,6 +173,57 @@ struct ASSETMOVER_API FAssetMoverMapResult
 	FString LogPath;
 };
 
+/** One actor as a read-only worker saw it in a World Partition map. */
+USTRUCT()
+struct ASSETMOVER_API FAssetMoverActorIdentity
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString Guid;
+
+	UPROPERTY()
+	FString ActorPackage;
+
+	UPROPERTY()
+	FString Label;
+
+	UPROPERTY()
+	FString ClassName;
+
+	/** The asset registry lists the actor file, so the map can find it. */
+	UPROPERTY()
+	bool bVisible = true;
+
+	/** The actor loaded when asked for. */
+	UPROPERTY()
+	bool bLoadable = true;
+};
+
+/** Every actor of one map, before the move (read at the source) or after it (read at the destination). */
+USTRUCT()
+struct ASSETMOVER_API FAssetMoverMapActorInventory
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString MapPackage;
+
+	/** The map is a World Partition map, so actor identity is tracked. */
+	UPROPERTY()
+	bool bApplicable = false;
+
+	/** The inventory covers every actor. False when the map or an actor could not be read. */
+	UPROPERTY()
+	bool bComplete = false;
+
+	UPROPERTY()
+	TArray<FAssetMoverActorIdentity> Actors;
+
+	UPROPERTY()
+	TArray<FString> Notes;
+};
+
 /** One package handled by a worker process. */
 USTRUCT()
 struct ASSETMOVER_API FAssetMoverWorkerItem
@@ -153,6 +239,10 @@ struct ASSETMOVER_API FAssetMoverWorkerItem
 
 	UPROPERTY()
 	TArray<FString> Messages;
+
+	/** Set by the read-only "actors" worker: the map's actors as it found them. Empty for every other mode. */
+	UPROPERTY()
+	FAssetMoverMapActorInventory ActorInventory;
 };
 
 USTRUCT()
@@ -193,6 +283,93 @@ struct ASSETMOVER_API FAssetMoverPreview
 
 	UPROPERTY()
 	TArray<FString> OutsideReferencers;
+
+	/**
+	 * Local modification check of the destination against the baseline recorded by the last move: "none", "changes", or
+	 * "unknown" (no baseline, or one that no longer fits this destination). Empty when the check did not run.
+	 */
+	UPROPERTY()
+	FString LocalChangesState;
+
+	/** Why the state is what it is, for example which job recorded the baseline. */
+	UPROPERTY()
+	FString LocalChangesNote;
+
+	UPROPERTY()
+	TArray<FString> LocallyModified;
+
+	UPROPERTY()
+	TArray<FString> LocallyAdded;
+
+	UPROPERTY()
+	TArray<FString> LocallyDeleted;
+
+	/** True when the deep replacement comparison ran (-DeepCompare). The lists below are empty otherwise. */
+	UPROPERTY()
+	bool bDeepCompare = false;
+
+	/** Exported objects of retained packages that the incoming package no longer has. */
+	UPROPERTY()
+	TArray<FString> RemovedObjects;
+
+	/** Removed objects with one same-class newcomer in the same package, which looks like a rename. Nothing is redirected for them. */
+	UPROPERTY()
+	TArray<FString> RenamedObjects;
+
+	/** Top-level assets whose class differs between the existing and the incoming package. */
+	UPROPERTY()
+	TArray<FString> ChangedClasses;
+
+	/** Removed, renamed or reclassed objects that project packages still reference. */
+	UPROPERTY()
+	TArray<FString> MissingReferencedObjects;
+
+	/** Project packages that import an affected object, as "package -> object". */
+	UPROPERTY()
+	TArray<FString> ProjectImporters;
+
+	/** Retained packages, or referencers, that could not be read, so the comparison is incomplete for them. */
+	UPROPERTY()
+	TArray<FString> UnreadablePackages;
+};
+
+/** What one worker process is doing, for the progress window and anything watching progress.json. */
+USTRUCT()
+struct ASSETMOVER_API FAssetMoverWorkerDiagnostics
+{
+	GENERATED_BODY()
+
+	/** The worker's label, for example resave-assets or verify-map-Castle. */
+	UPROPERTY()
+	FString Worker;
+
+	UPROPERTY()
+	int64 ProcessId = 0;
+
+	UPROPERTY()
+	double ElapsedSeconds = 0.0;
+
+	/** Seconds since the worker's package progress file last grew (since it started, before the first package). */
+	UPROPERTY()
+	double SecondsSincePackageProgress = 0.0;
+
+	/** Seconds since the worker's log file last grew. */
+	UPROPERTY()
+	double SecondsSinceLogGrowth = 0.0;
+
+	/** package_progress (recent package progress), log_only (only the log is growing), or idle (neither). */
+	UPROPERTY()
+	FString Activity;
+
+	/** The limits the wait loop applies. Shown for information; the diagnostics never change them. */
+	UPROPERTY()
+	double IdleLimitSeconds = 0.0;
+
+	UPROPERTY()
+	double LogOnlyLimitSeconds = 0.0;
+
+	UPROPERTY()
+	FString LogPath;
 };
 
 /**
@@ -254,6 +431,10 @@ struct ASSETMOVER_API FAssetMoverProgress
 
 	UPROPERTY()
 	FString UpdatedUtc;
+
+	/** One entry per running worker process (several during parallel map verification). Empty when no worker is running; absent in older files. */
+	UPROPERTY()
+	TArray<FAssetMoverWorkerDiagnostics> Workers;
 };
 
 /** One directory copied into a job's backup, with its verified file count and total bytes. */
@@ -297,6 +478,172 @@ struct ASSETMOVER_API FAssetMoverBackupManifest
 
 	UPROPERTY()
 	TArray<FAssetMoverBackupFile> Files;
+
+	/**
+	 * Optional. A destination baseline (Saved/AssetMover/Baselines) reuses this layout with Kind "destination-baseline", the job that
+	 * recorded it and the canonical destination folder it describes. Empty in a backup manifest and in files from 0.1.0 and 0.2.0.
+	 */
+	UPROPERTY()
+	FString Kind;
+
+	UPROPERTY()
+	FString JobId;
+
+	UPROPERTY()
+	FString Destination;
+
+	UPROPERTY()
+	FString CanonicalDestination;
+
+	UPROPERTY()
+	FString CapturedUtc;
+};
+
+/** One actor that did not load or save, with enough detail to retry just that actor. */
+USTRUCT()
+struct ASSETMOVER_API FAssetMoverActorFailure
+{
+	GENERATED_BODY()
+
+	/** Package name of the destination map that owns the actor file. */
+	UPROPERTY()
+	FString OwningMap;
+
+	/** Package name of the actor file. Empty when the failure covers every actor file of the map. */
+	UPROPERTY()
+	FString ActorPackage;
+
+	/** map_load_failed, load_failed, skipped_errors, save_failed, crashed, invalid_path or other. */
+	UPROPERTY()
+	FString Category;
+
+	/** The package the actor needed and could not find, when the loader said so. */
+	UPROPERTY()
+	FString Dependency;
+
+	UPROPERTY()
+	FString Detail;
+};
+
+/** The actor files a retry was asked to redo, written to the job folder before the retry runs. */
+USTRUCT()
+struct ASSETMOVER_API FAssetMoverActorRetrySelection
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString MapPackage;
+
+	UPROPERTY()
+	TArray<FString> ActorPackages;
+
+	UPROPERTY()
+	FString CreatedUtc;
+};
+
+/** The outcome of comparing one map's actors before and after the move. */
+USTRUCT()
+struct ASSETMOVER_API FAssetMoverActorIdentityResult
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString MapPackage;
+
+	UPROPERTY()
+	int32 ActorsBefore = 0;
+
+	UPROPERTY()
+	int32 ActorsAfter = 0;
+
+	/** False when the source inventory could not be completed; the comparison is then partial and says so. */
+	UPROPERTY()
+	bool bBaselineComplete = false;
+
+	UPROPERTY()
+	TArray<FString> MissingGuids;
+
+	UPROPERTY()
+	TArray<FString> UnexpectedGuids;
+
+	UPROPERTY()
+	TArray<FString> DuplicateGuids;
+
+	UPROPERTY()
+	TArray<FString> NewlyInvisible;
+
+	UPROPERTY()
+	TArray<FString> NewlyUnloadable;
+
+	UPROPERTY()
+	FString Note;
+};
+
+/** One volume's forecast of the most disk space a job needs at once. */
+USTRUCT()
+struct ASSETMOVER_API FAssetMoverSpaceForecast
+{
+	GENERATED_BODY()
+
+	/** A folder on the volume, for people. */
+	UPROPERTY()
+	FString Path;
+
+	/** The most extra space in use at one moment, above what is used before the job starts. */
+	UPROPERTY()
+	int64 PeakBytes = 0;
+
+	/** The margin the settings ask to leave free. */
+	UPROPERTY()
+	int64 ReserveBytes = 0;
+
+	/** -1 when the free space could not be read. */
+	UPROPERTY()
+	int64 FreeBytes = -1;
+
+	/** The step at which the peak happens. */
+	UPROPERTY()
+	FString PeakPhase;
+
+	/** False when PeakBytes plus ReserveBytes is more than FreeBytes. Unknown free space counts as sufficient and says so in Note. */
+	UPROPERTY()
+	bool bSufficient = true;
+
+	UPROPERTY()
+	FString Note;
+};
+
+/** What preflight found about who can write the files a job will change. */
+USTRUCT()
+struct ASSETMOVER_API FAssetMoverWriteAccessSummary
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	bool bChecked = false;
+
+	/** off, check or require. */
+	UPROPERTY()
+	FString SourceControl;
+
+	/** The provider's name, or "none" / "unavailable". */
+	UPROPERTY()
+	FString Provider;
+
+	UPROPERTY()
+	int32 Writable = 0;
+
+	UPROPERTY()
+	TArray<FString> ReadOnly;
+
+	UPROPERTY()
+	TArray<FString> LockedElsewhere;
+
+	UPROPERTY()
+	TArray<FString> Unknown;
+
+	UPROPERTY()
+	TArray<FString> Notes;
 };
 
 /** Run state and result. Rewritten after every stage, so a crashed run can resume. */
@@ -433,6 +780,49 @@ struct ASSETMOVER_API FAssetMoverReport
 	UPROPERTY()
 	TArray<FString> OldPathSamples;
 
+	/**
+	 * Actors that did not load or save while their map's actor files were updated, one record per actor file (or per map when
+	 * the map itself did not load). Optional: reports from 0.1.0 and 0.2.0 have none and keep ActorFilesNotRehomed.
+	 */
+	UPROPERTY()
+	TArray<FAssetMoverActorFailure> ActorFailures;
+
+	/** Set while an actor retry is selected: the map and the actor files it redoes. Cleared when the retry finishes. */
+	UPROPERTY()
+	FString RetryActorMap;
+
+	UPROPERTY()
+	TArray<FString> RetryActorPackages;
+
+	/** True when -VerifyActorIdentity was asked for on this job. */
+	UPROPERTY()
+	bool bActorIdentityRequested = false;
+
+	UPROPERTY()
+	TArray<FAssetMoverActorIdentityResult> ActorIdentityResults;
+
+	/** Peak disk use per volume, as forecast by preflight. */
+	UPROPERTY()
+	TArray<FAssetMoverSpaceForecast> SpaceForecast;
+
+	/** The write-access and source control check, when it ran. */
+	UPROPERTY()
+	FAssetMoverWriteAccessSummary WriteAccess;
+
+	/** Which platforms' file naming rules were checked (native, win64, linux or both), and what they found. Empty in older reports. */
+	UPROPERTY()
+	FString PortabilityTarget;
+
+	UPROPERTY()
+	TArray<FString> PortabilityFindings;
+
+	/**
+	 * The destination baseline recorded when this job succeeded: how many files it covers. 0 when none was recorded. The baseline
+	 * itself is in Saved/AssetMover/Baselines, and the one it replaced is kept in this job's folder until the job is rolled back.
+	 */
+	UPROPERTY()
+	int32 BaselineFiles = 0;
+
 	/** Shown to the user by the editor after the run. */
 	UPROPERTY()
 	bool bReported = false;
@@ -487,4 +877,155 @@ struct ASSETMOVER_API FAssetMoverBatchProgress
 
 	UPROPERTY()
 	TArray<FAssetMoverBatchItem> Items;
+};
+
+
+/** What a rollback would do, from -PreviewRollback. Written under Saved/AssetMover/RollbackPreviews, never to the job's own folder. */
+USTRUCT()
+struct ASSETMOVER_API FAssetMoverRollbackFolder
+{
+	GENERATED_BODY()
+
+	/** The live folder that is parked, then put back from the backup. */
+	UPROPERTY()
+	FString Live;
+
+	UPROPERTY()
+	int32 LiveFiles = 0;
+
+	UPROPERTY()
+	int64 LiveBytes = 0;
+
+	/** The backup subfolder restored to Live, and what it holds. */
+	UPROPERTY()
+	FString BackupSubdir;
+
+	UPROPERTY()
+	int32 RestoreFiles = 0;
+
+	UPROPERTY()
+	int64 RestoreBytes = 0;
+};
+
+USTRUCT()
+struct ASSETMOVER_API FAssetMoverRollbackPreview
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString JobId;
+
+	UPROPERTY()
+	FString Source;
+
+	UPROPERTY()
+	FString Destination;
+
+	UPROPERTY()
+	FString GeneratedUtc;
+
+	/** True when the rollback's own checks would pass if it ran now (except that a running editor is only noted). */
+	UPROPERTY()
+	bool bWouldProceed = false;
+
+	/** The first check a rollback would refuse on. Empty when none. */
+	UPROPERTY()
+	FString Blocker;
+
+	/** ok, or why the backup cannot be trusted. */
+	UPROPERTY()
+	FString BackupIntegrity;
+
+	UPROPERTY()
+	FString BackupOwnership;
+
+	UPROPERTY()
+	TArray<FString> NewerOverlappingJobs;
+
+	UPROPERTY()
+	TArray<FAssetMoverRollbackFolder> Folders;
+
+	UPROPERTY()
+	TArray<FString> RedirectsRemoved;
+
+	UPROPERTY()
+	TArray<FString> RedirectsRetained;
+
+	/** Packages now at the destination that will not exist after the rollback (the pack, minus what a replaced backup brings back). */
+	UPROPERTY()
+	TArray<FString> PackagesDisappearing;
+
+	/** Project assets outside the pack that reference a disappearing package, as "package -> disappearing package". */
+	UPROPERTY()
+	TArray<FString> ExternalReferencers;
+
+	UPROPERTY()
+	TArray<FAssetMoverSpaceForecast> SpaceForecast;
+
+	UPROPERTY()
+	TArray<FString> Notes;
+};
+
+/** One manifest job as the batch planner simulated it. */
+USTRUCT()
+struct ASSETMOVER_API FAssetMoverPlanJob
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	int32 Index = 0;
+
+	UPROPERTY()
+	FString Source;
+
+	UPROPERTY()
+	FString Destination;
+
+	UPROPERTY()
+	bool bReplaceExisting = false;
+
+	/** ok, warning or conflict. */
+	UPROPERTY()
+	FString Status = TEXT("ok");
+
+	UPROPERTY()
+	TArray<FString> Notes;
+
+	UPROPERTY()
+	int64 SourceBytes = 0;
+
+	UPROPERTY()
+	int64 ReplacedBytes = 0;
+};
+
+/** The outcome of -PlanBatch: written to Saved/AssetMover/Plans/<PlanId>/plan.json, separate from any batch run. */
+USTRUCT()
+struct ASSETMOVER_API FAssetMoverBatchPlan
+{
+	GENERATED_BODY()
+
+	UPROPERTY()
+	FString PlanId;
+
+	UPROPERTY()
+	FString ManifestPath;
+
+	UPROPERTY()
+	FString GeneratedUtc;
+
+	UPROPERTY()
+	TArray<FAssetMoverPlanJob> Jobs;
+
+	UPROPERTY()
+	TArray<FString> Conflicts;
+
+	UPROPERTY()
+	TArray<FString> Warnings;
+
+	UPROPERTY()
+	TArray<FAssetMoverSpaceForecast> SpaceForecast;
+
+	/** No conflicts. Warnings do not stop a batch. */
+	UPROPERTY()
+	bool bCanRun = true;
 };

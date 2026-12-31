@@ -203,15 +203,99 @@ namespace AssetMover
 		}
 	}
 
+	namespace
+	{
+		/**
+		 * Reads every actor of a World Partition map without changing anything: GUID, package, label, class, whether the actor loads, and
+		 * which actor files on disk the asset registry cannot see. The registry-visible actors come from the map's descriptors.
+		 */
+		void CollectActorInventory(UPackage* MapPackage, const FString& MapName, FLoadProblemCapture& Capture, FAssetMoverMapActorInventory& Out)
+		{
+			Out = FAssetMoverMapActorInventory();
+			Out.MapPackage = MapName;
+			UWorld* World = UWorld::FindWorldInPackage(MapPackage);
+			if (!World || !World->GetWorldPartition())
+			{
+				Out.bApplicable = false;
+				Out.bComplete = true;
+				Out.Notes.Add(TEXT("Not a World Partition map."));
+				return;
+			}
+			Out.bApplicable = true;
+
+			UWorld::InitializationValues Values;
+			Values.RequiresHitProxies(false);
+			Values.ShouldSimulatePhysics(false);
+			Values.EnableTraceCollision(false);
+			Values.CreateNavigation(false);
+			Values.CreateAISystem(false);
+			Values.AllowAudioPlayback(false);
+			Values.CreatePhysicsScene(true);
+			FScopedEditorWorld EditorWorld(World, Values);
+
+			UWorldPartition* WorldPartition = World->GetWorldPartition();
+			TSet<FName> DescriptorPackages;
+			Capture.Begin();
+			FWorldPartitionHelpers::ForEachActorDescInstance(WorldPartition, [&](const FWorldPartitionActorDescInstance* ActorDescInstance)
+			{
+				FAssetMoverActorIdentity& Actor = Out.Actors.AddDefaulted_GetRef();
+				Actor.Guid = ActorDescInstance->GetGuid().ToString(EGuidFormats::Digits);
+				Actor.ActorPackage = ActorDescInstance->GetActorPackage().ToString();
+				Actor.Label = ActorDescInstance->GetActorLabelOrName().ToString();
+				const UClass* NativeClass = ActorDescInstance->GetActorNativeClass();
+				Actor.ClassName = NativeClass ? NativeClass->GetName() : ActorDescInstance->GetBaseClass().GetAssetName().ToString();
+				Actor.bVisible = true;
+				{
+					FWorldPartitionReference Reference(WorldPartition, ActorDescInstance->GetGuid());
+					Actor.bLoadable = Reference.GetActor() != nullptr;
+				}
+				DescriptorPackages.Add(ActorDescInstance->GetActorPackage());
+				if (FWorldPartitionHelpers::ShouldCollectGarbage())
+				{
+					FWorldPartitionHelpers::DoCollectGarbage();
+				}
+				return true;
+			});
+			FDeferredMessageLog::Flush();
+			const TArray<FString> Messages = Capture.End();
+			for (int32 Index = 0; Index < Messages.Num() && Index < 5; ++Index)
+			{
+				Out.Notes.Add(Messages[Index]);
+			}
+
+			// Actor files the registry cannot see have no descriptor, so no GUID: they are recorded by package name, as not visible.
+			FString ActorsDir;
+			if (ContentPathToDirectory(ULevel::GetExternalActorsPath(MapName), ActorsDir) && IFileManager::Get().DirectoryExists(*ActorsDir))
+			{
+				TArray<FString> Files;
+				IFileManager::Get().FindFilesRecursive(Files, *ActorsDir, *(TEXT("*") + FPackageName::GetAssetPackageExtension()), true, false);
+				for (const FString& File : Files)
+				{
+					FString PackageName;
+					if (FPackageName::TryConvertFilenameToLongPackageName(File, PackageName) && !DescriptorPackages.Contains(FName(*PackageName)))
+					{
+						FAssetMoverActorIdentity& Hidden = Out.Actors.AddDefaulted_GetRef();
+						Hidden.ActorPackage = PackageName;
+						Hidden.bVisible = false;
+						Hidden.bLoadable = false;
+					}
+				}
+			}
+			Out.bComplete = true;
+		}
+	}
+
 	int32 RunWorker(const FString& ModeIn, const FString& ListPath, const FString& ReportPath, const FString& ProgressPath,
 		const FString& ScanRoot, const FString& Snapshot)
 	{
 		const FString Mode = ModeIn.ToLower();
 		const bool bRehome = Mode == TEXT("rehome");
 		const bool bSave = Mode == TEXT("resave") || bRehome;
-		if (!bSave && Mode != TEXT("verify"))
+		// "actors" is read only, like verify: it loads each map and reports its actors, and saves nothing.
+		const bool bActors = Mode == TEXT("actors");
+		if (!bSave && Mode != TEXT("verify") && !bActors)
 		{
-			UE_LOG(LogAssetMover, Error, TEXT("Unknown worker mode '%s'. Use resave, rehome or verify."), *ModeIn);
+			UE_LOG(LogAssetMover, Error, TEXT("Unknown worker mode '%s'. Use resave, rehome, verify or actors."), *ModeIn);
 			return 1;
 		}
 
@@ -406,6 +490,12 @@ namespace AssetMover
 					Item.Messages.Add(TEXT("Nothing in the package could be created."));
 				}
 				++Report.Problems;
+			}
+			else if (bActors)
+			{
+				CollectActorInventory(Package, PackageName, Capture, Item.ActorInventory);
+				Item.Result = TEXT("loaded");
+				++Report.Succeeded;
 			}
 			else if (!bSave)
 			{

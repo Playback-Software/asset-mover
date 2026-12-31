@@ -3,6 +3,7 @@
 #include "AssetMoverCore.h"
 #include "AssetMoverLog.h"
 #include "Misc/PackageName.h"
+#include "Misc/ScopeExit.h"
 
 using namespace AssetMover;
 
@@ -28,8 +29,9 @@ namespace
 	}
 }
 
-FString FAssetMoverPipeline::FindLaterOverlappingJob() const
+TArray<FString> FAssetMoverPipeline::FindLaterOverlappingJobs() const
 {
+	TArray<FString> Found;
 	TArray<FString> JobIds;
 	IFileManager::Get().FindFiles(JobIds, *(GetJobsDirectory() / TEXT("*")), false, true);
 	for (const FString& Id : JobIds)
@@ -49,7 +51,8 @@ FString FAssetMoverPipeline::FindLaterOverlappingJob() const
 			// holds what a run writes (DidJobRun) did run, and may have moved content.
 			if (FPaths::FileExists(GetJobDirectory(Id) / TEXT("clear-started.txt")))
 			{
-				return Id;
+				Found.AddUnique(Id);
+				continue;
 			}
 			FAssetMoverJob OtherJob;
 			if (DidJobRun(GetJobDirectory(Id))
@@ -59,7 +62,8 @@ FString FAssetMoverPipeline::FindLaterOverlappingJob() const
 				{
 					if (ContentPathsOverlap(Path, Job.Source, true) || ContentPathsOverlap(Path, Job.Destination, true))
 					{
-						return Id;
+						Found.AddUnique(Id);
+						break;
 					}
 				}
 			}
@@ -67,11 +71,17 @@ FString FAssetMoverPipeline::FindLaterOverlappingJob() const
 		}
 		if (IsLaterOverlappingJob(Job, Report, Id, Other))
 		{
-			return Id;
+			Found.AddUnique(Id);
 		}
 	}
 
-	return FString();
+	return Found;
+}
+
+FString FAssetMoverPipeline::FindLaterOverlappingJob() const
+{
+	const TArray<FString> Found = FindLaterOverlappingJobs();
+	return Found.IsEmpty() ? FString() : Found[0];
 }
 
 FString FAssetMoverPipeline::FindOverlappingInterruptedRollback() const
@@ -79,14 +89,18 @@ FString FAssetMoverPipeline::FindOverlappingInterruptedRollback() const
 	return FindInterruptedRollbackOverlap(Job.Source, Job.Destination, Job.JobId, &Report);
 }
 
-bool FAssetMoverPipeline::StageRollback(FString& OutDetail, bool& bOutSkipped)
+bool FAssetMoverPipeline::ValidateRollbackPreconditions(FString& OutDetail, bool& bOutNeedsIniWrite, bool bProbeWrites, ERollbackCheck* OutFailedCheck)
 {
 	IFileManager& Files = IFileManager::Get();
-	if (IsAnyEditorRunning(nullptr, Options.bIgnoreRunningEditors))
+	ERollbackCheck Phase = ERollbackCheck::Environment;
+	bool bPassed = false;
+	ON_SCOPE_EXIT
 	{
-		OutDetail = TEXT("Close this project's editor and let workers finish before rolling back.");
-		return false;
-	}
+		if (OutFailedCheck)
+		{
+			*OutFailedCheck = bPassed ? ERollbackCheck::Passed : Phase;
+		}
+	};
 	const TPair<FString, FString> MountChecks[] =
 	{
 		{ Job.Source, SourceDir },
@@ -103,6 +117,7 @@ bool FAssetMoverPipeline::StageRollback(FString& OutDetail, bool& bOutSkipped)
 			return false;
 		}
 	}
+	Phase = ERollbackCheck::Backup;
 	if (!Job.bBackup || !IsStageDone(TEXT("Backup")) || Report.BackupDir.IsEmpty()
 		|| !Files.DirectoryExists(*(Report.BackupDir / TEXT("Source"))))
 	{
@@ -111,6 +126,7 @@ bool FAssetMoverPipeline::StageRollback(FString& OutDetail, bool& bOutSkipped)
 	}
 	// A backup folder another job or project has since claimed holds that job's files, which may look like this job's backup
 	// (same package names) but are not its bytes. A v0.1.0 backup has no marker and is checked below by its own records.
+	Phase = ERollbackCheck::Ownership;
 	{
 		FString OwnerReason;
 		if (!CheckBackupOwnerMarker(Report.BackupDir, Job.JobId, OwnerReason))
@@ -121,6 +137,7 @@ bool FAssetMoverPipeline::StageRollback(FString& OutDetail, bool& bOutSkipped)
 	}
 	// Another job's rollback that stopped part way has parked or half-restored folders that overlap this job's. Restoring this
 	// job's backup over them would make that rollback unable to finish (it checks the folders it parked are still empty).
+	Phase = ERollbackCheck::Overlap;
 	{
 		const FString InterruptedRollback = FindOverlappingInterruptedRollback();
 		if (!InterruptedRollback.IsEmpty())
@@ -130,6 +147,7 @@ bool FAssetMoverPipeline::StageRollback(FString& OutDetail, bool& bOutSkipped)
 			return false;
 		}
 	}
+	Phase = ERollbackCheck::Backup;
 	const FString ManifestPath = JobDir / TEXT("backup-manifest.json");
 	TArray<FString> AllowedRestoreSubdirs;
 	const bool bModernBackup = FPaths::FileExists(ManifestPath) || !Report.BackupRoots.IsEmpty();
@@ -319,6 +337,7 @@ bool FAssetMoverPipeline::StageRollback(FString& OutDetail, bool& bOutSkipped)
 			}
 		}
 	}
+	Phase = ERollbackCheck::Overlap;
 	const FString LaterJob = FindLaterOverlappingJob();
 	if (!LaterJob.IsEmpty())
 	{
@@ -329,8 +348,10 @@ bool FAssetMoverPipeline::StageRollback(FString& OutDetail, bool& bOutSkipped)
 		return false;
 	}
 
+	Phase = ERollbackCheck::Configuration;
 	const FString Before = JobDir / TEXT("DefaultEngine.ini.before");
 	const bool bHaveIniBackup = FPaths::FileExists(Before);
+	bOutNeedsIniWrite = false;
 	if (Report.bRedirectAdded && !bHaveIniBackup)
 	{
 		OutDetail = TEXT("The job added redirects but its original configuration is missing.");
@@ -345,11 +366,44 @@ bool FAssetMoverPipeline::StageRollback(FString& OutDetail, bool& bOutSkipped)
 		{
 			return false;
 		}
-		if (bNeedsIniWrite && FPaths::FileExists(Ini) && !CanWriteFile(Ini, OutDetail))
+		bOutNeedsIniWrite = bNeedsIniWrite;
+		if (bNeedsIniWrite && FPaths::FileExists(Ini))
 		{
-			return false;
+			if (bProbeWrites)
+			{
+				if (!CanWriteFile(Ini, OutDetail))
+				{
+					return false;
+				}
+			}
+			else if (Files.IsReadOnly(*Ini))
+			{
+				OutDetail = FString::Printf(TEXT("%s is read-only. Check it out or make it writable before moving."), *Ini);
+				return false;
+			}
 		}
 	}
+	bPassed = true;
+	return true;
+}
+
+bool FAssetMoverPipeline::StageRollback(FString& OutDetail, bool& bOutSkipped)
+{
+	IFileManager& Files = IFileManager::Get();
+	if (IsAnyEditorRunning(nullptr, Options.bIgnoreRunningEditors))
+	{
+		OutDetail = TEXT("Close this project's editor and let workers finish before rolling back.");
+		return false;
+	}
+	bool bNeedsIniWrite = false;
+	if (!ValidateRollbackPreconditions(OutDetail, bNeedsIniWrite, /*bProbeWrites=*/true))
+	{
+		return false;
+	}
+	const FString Before = JobDir / TEXT("DefaultEngine.ini.before");
+	const bool bHaveIniBackup = FPaths::FileExists(Before);
+	const FString Ini = GetDefaultEngineIniPath();
+	const TArray<FRedirectPair> Redirects = GetRedirectsForMove(Job.Source, Job.Destination);
 
 	const FString Root = JobDir / TEXT("rollback");
 	if (!WriteTextAtomically(Root / TEXT("started.txt"), Job.JobId))

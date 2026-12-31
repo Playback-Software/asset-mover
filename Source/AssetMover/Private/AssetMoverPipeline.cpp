@@ -1,10 +1,16 @@
 #include "AssetMoverPipeline.h"
 
+#include "AssetMoverBaseline.h"
 #include "AssetMoverCore.h"
+#include "AssetMoverDiskSpace.h"
 #include "AssetMoverIntegrity.h"
 #include "AssetMoverLog.h"
+#include "AssetMoverPortability.h"
+#include "AssetMoverRetry.h"
 #include "AssetMoverSettings.h"
 #include "AssetMoverText.h"
+#include "AssetMoverUpdateReview.h"
+#include "AssetMoverWriteAccess.h"
 #include "AssetRegistry/AssetData.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "Async/Async.h"
@@ -20,6 +26,7 @@
 #include "Misc/Guid.h"
 #include "Misc/Parse.h"
 #include "Misc/Paths.h"
+#include "Misc/ScopeExit.h"
 #include "Misc/ScopeLock.h"
 #include "Misc/SecureHash.h"
 
@@ -665,11 +672,46 @@ bool FAssetMoverPipeline::PreparePaths(FString& OutError)
 
 void FAssetMoverPipeline::Pump()
 {
+	RefreshWorkerDiagnostics();
 	if (Observer)
 	{
 		Observer->Tick();
 	}
 	WriteProgress(false);
+}
+
+void FAssetMoverPipeline::RefreshWorkerDiagnostics()
+{
+	// Worker threads (parallel map verification) write LiveWorkers; this runs on the game thread, which owns Progress.
+	TArray<FAssetMoverWorkerDiagnostics> Workers;
+	{
+		FScopeLock Lock(&DiagnosticsMutex);
+		for (const TPair<uint32, FAssetMoverWorkerDiagnostics>& Pair : LiveWorkers)
+		{
+			Workers.Add(Pair.Value);
+		}
+	}
+	Workers.Sort([](const FAssetMoverWorkerDiagnostics& A, const FAssetMoverWorkerDiagnostics& B) { return A.Worker != B.Worker ? A.Worker < B.Worker : A.ProcessId < B.ProcessId; });
+	const bool bHadWorkers = !Progress.Workers.IsEmpty();
+	Progress.Workers = MoveTemp(Workers);
+	const double Now = FPlatformTime::Seconds();
+	if (Observer && (bHadWorkers || !Progress.Workers.IsEmpty()) && Now - LastDiagnosticsPush >= 0.5)
+	{
+		LastDiagnosticsPush = Now;
+		Observer->OnProgress(Progress);
+	}
+}
+
+void FAssetMoverPipeline::UpdateWorkerDiagnostics(const FAssetMoverWorkerDiagnostics& Diagnostics)
+{
+	FScopeLock Lock(&DiagnosticsMutex);
+	LiveWorkers.Add(static_cast<uint32>(Diagnostics.ProcessId), Diagnostics);
+}
+
+void FAssetMoverPipeline::RemoveWorkerDiagnostics(uint32 ProcessId)
+{
+	FScopeLock Lock(&DiagnosticsMutex);
+	LiveWorkers.Remove(ProcessId);
 }
 
 void FAssetMoverPipeline::SetProgress(int32 Done, int32 Total, const FString& Current, const FString& Message)
@@ -864,9 +906,9 @@ int32 FAssetMoverPipeline::Run()
 			return 0;
 		}
 		const bool bFinished = Previous.Status == StatusSucceeded || Previous.Status == StatusWithWarnings;
-		if (!Options.RetryPackages.IsEmpty() && !bFinished)
+		if ((!Options.RetryPackages.IsEmpty() || Options.bRetryActors) && !bFinished)
 		{
-			return FailEarly(TEXT("Selecting retry packages requires a completed move. Resume the unfinished job first."));
+			return FailEarly(TEXT("Selecting retry packages or actors requires a completed move. Resume the unfinished job first."));
 		}
 		if (!Options.bRollback && FPaths::FileExists(JobDir / TEXT("rollback/started.txt")))
 		{
@@ -881,6 +923,10 @@ int32 FAssetMoverPipeline::Run()
 		if (!Options.RetryPackages.IsEmpty() && !bSomethingToRetry)
 		{
 			return FailEarly(TEXT("None of the requested retry packages matched this job's inventory."));
+		}
+		if (Options.bRetryActors && !bSomethingToRetry)
+		{
+			return FailEarly(RetryFailureReason.IsEmpty() ? FString(TEXT("None of the requested actor files could be retried.")) : RetryFailureReason);
 		}
 		if (bFinished && !bSomethingToRetry && !Options.bRollback)
 		{
@@ -973,6 +1019,7 @@ int32 FAssetMoverPipeline::Run()
 			Report.bTracksMoveStart = true;
 		}
 	}
+	Report.bActorIdentityRequested |= Options.bVerifyActorIdentity;
 	Report.Status = TEXT("running");
 	Progress = FAssetMoverProgress();
 	Progress.JobId = Job.JobId;
@@ -1230,11 +1277,53 @@ bool FAssetMoverPipeline::PrepareRetry(FAssetMoverReport& Previous, bool& bOutBl
 	};
 
 	TArray<FString> Retrying;
-	const bool bSelective = !Options.RetryPackages.IsEmpty();
+	RetryFailureReason.Reset();
+	const bool bActorSelection = Options.bRetryActors;
+	const bool bSelective = bActorSelection || !Options.RetryPackages.IsEmpty();
 	Previous.RetryPackages.Reset();
+	Previous.RetryActorMap.Reset();
+	Previous.RetryActorPackages.Reset();
+	TArray<FString> RequestedPackages = Options.RetryPackages;
+	FAssetMoverActorRetrySelection ActorSelection;
+	if (bActorSelection)
+	{
+		TArray<FString> DestinationMaps;
+		for (const FAssetMoverPackage& Package : Inventory.Packages)
+		{
+			if (Package.bIsMap)
+			{
+				DestinationMaps.Add(RemapPackageName(Package.PackageName, Job.Source, Job.Destination));
+			}
+		}
+		if (!Retry::ValidateSelection(Previous, Options.RetryActorsMap, Options.RetryActors, DestinationMaps,
+				[](const FString& Actor) { return FPackageName::DoesPackageExist(Actor); }, ActorSelection, RetryFailureReason))
+		{
+			UE_LOG(LogAssetMover, Error, TEXT("%s"), *RetryFailureReason);
+			return false;
+		}
+		// Written before anything runs, so an interrupted retry resumes the same selection and the choice stays on record.
+		ActorSelection.CreatedUtc = UtcNow();
+		if (!SaveJson(ActorSelection, GetJobDirectory(Job.JobId) / TEXT("retry-selection.json")))
+		{
+			RetryFailureReason = FString::Printf(TEXT("Could not save the retry selection in %s, so nothing was changed."), *GetJobDirectory(Job.JobId));
+			return false;
+		}
+		Previous.RetryActorMap = ActorSelection.MapPackage;
+		Previous.RetryActorPackages = ActorSelection.ActorPackages;
+		RequestedPackages = { ActorSelection.MapPackage };
+	}
+	auto IsSelectedActor = [&ActorSelection, bActorSelection](const FString& Package)
+	{
+		if (!bActorSelection)
+		{
+			return false;
+		}
+		return ActorSelection.ActorPackages.IsEmpty() ? IsUnderContentPath(Package, GetExternalActorsPath(ActorSelection.MapPackage))
+			: ActorSelection.ActorPackages.ContainsByPredicate([&Package](const FString& Actor) { return Actor.Equals(Package, ESearchCase::IgnoreCase); });
+	};
 	bool bRetryAssets = !bSelective && !Previous.PackagesNotResaved.IsEmpty();
 	bool bRetryVerification = !bSelective && !Previous.VerifyProblems.IsEmpty();
-	for (const FString& Requested : Options.RetryPackages)
+	for (const FString& Requested : RequestedPackages)
 	{
 		const FString Normalized = NormalizeContentPath(Requested);
 		const FAssetMoverPackage* Match = Inventory.Packages.FindByPredicate([&](const FAssetMoverPackage& Package)
@@ -1254,7 +1343,7 @@ bool FAssetMoverPipeline::PrepareRetry(FAssetMoverReport& Previous, bool& bOutBl
 	const FString ActorRoot = GetExternalActorsPath(Job.Destination);
 	Previous.CrashedPackages.RemoveAll([&](const FString& Package)
 	{
-		if (bSelective && !Previous.RetryPackages.Contains(Package))
+		if (bSelective && !Previous.RetryPackages.Contains(Package) && !IsSelectedActor(Package))
 		{
 			return false;
 		}
@@ -1294,6 +1383,14 @@ bool FAssetMoverPipeline::PrepareRetry(FAssetMoverReport& Previous, bool& bOutBl
 	{
 		SetPending(TEXT("RehomeActors"));
 		Retrying.Add(FString::Printf(TEXT("RehomeActors (%d actor files were not rewritten)"), Previous.ActorFilesNotRehomed.Num()));
+	}
+
+	if (bActorSelection)
+	{
+		SetPending(TEXT("RehomeActors"));
+		Retrying.Add(ActorSelection.ActorPackages.IsEmpty()
+			? FString::Printf(TEXT("RehomeActors (every actor file of %s)"), *ActorSelection.MapPackage)
+			: FString::Printf(TEXT("RehomeActors (%d selected actor files of %s)"), ActorSelection.ActorPackages.Num(), *ActorSelection.MapPackage));
 	}
 
 	// Maps put back after their resave are resaved again from the state they were put back to; resaved maps stay.
@@ -1510,6 +1607,8 @@ bool FAssetMoverPipeline::StagePreflight(FString& OutDetail, bool& bOutSkipped)
 	const bool bSourceExists = FileManager.DirectoryExists(*SourceDir);
 	const FString& InventoryRoot = bSourceExists ? SourceDir : DestinationDir;
 	TArray<FString> InventoryFiles;
+	// Every listing is kept for the portability, write-access and disk-space checks below (original file system spellings).
+	TMap<FString, TArray<FString>> ListedFiles;
 	for (const TPair<FString, FString>& Check : MountChecks)
 	{
 		FString MountError;
@@ -1519,9 +1618,13 @@ bool FAssetMoverPipeline::StagePreflight(FString& OutDetail, bool& bOutSkipped)
 		{
 			Problems.Add(MountError);
 		}
-		else if (Check.Value.Equals(InventoryRoot, ESearchCase::CaseSensitive))
+		else
 		{
-			InventoryFiles = MoveTemp(Files);
+			if (Check.Value.Equals(InventoryRoot, ESearchCase::CaseSensitive))
+			{
+				InventoryFiles = Files;
+			}
+			ListedFiles.Add(Check.Value, MoveTemp(Files));
 		}
 	}
 	for (const FString& DestinationPath : { DestinationDir, DestinationActorsDir, DestinationObjectsDir })
@@ -1543,6 +1646,12 @@ bool FAssetMoverPipeline::StagePreflight(FString& OutDetail, bool& bOutSkipped)
 		{
 			Problems.Add(FString::Printf(TEXT("Source %s and destination %s resolve to the same or overlapping folders on disk."), *Overlap.Key, *Overlap.Value));
 		}
+	}
+
+	// Names a copy to the other platform could not keep, and paths too long to back up or snapshot (before any FName folds case).
+	if (bSourceExists && !IsStageDone(TEXT("Move")) && Problems.IsEmpty())
+	{
+		CheckPortability(ListedFiles, Problems);
 	}
 
 	// A Move stage that started but did not finish may have moved some of its folders; StageMove finishes the rest.
@@ -1687,6 +1796,10 @@ bool FAssetMoverPipeline::StagePreflight(FString& OutDetail, bool& bOutSkipped)
 		}
 	}
 
+	if (Problems.IsEmpty())
+	{
+		CheckWriteAccess(ListedFiles, RedirectsToAdd > 0, Problems);
+	}
 	if (Options.bPreview && Problems.IsEmpty())
 	{
 		FString PreviewError;
@@ -1694,6 +1807,20 @@ bool FAssetMoverPipeline::StagePreflight(FString& OutDetail, bool& bOutSkipped)
 		{
 			Problems.Add(PreviewError);
 		}
+		else if (Options.bDeepCompare)
+		{
+			FString DeepError;
+			if (!BuildDeepCompare(Job.Source, Job.Destination, Report.Preview, DeepError))
+			{
+				Problems.Add(DeepError);
+			}
+		}
+	}
+	// Files someone changed at the destination by hand since the last move recorded it (read only; the backup stays the way back).
+	if (Problems.IsEmpty() && Job.bReplaceExisting && !bMoved && !bMoveStarted && !IsStageDone(TEXT("ClearDestination"))
+		&& !HasClearedDestination(JobDir, Report) && DoesDestinationExist(DestinationDir, DestinationActorsDir, DestinationObjectsDir))
+	{
+		CheckLocalChanges(Problems);
 	}
 	if (Job.bBackup && !Options.bPreview && !IsStageDone(TEXT("Backup")) && Problems.IsEmpty())
 	{
@@ -1742,6 +1869,11 @@ bool FAssetMoverPipeline::StagePreflight(FString& OutDetail, bool& bOutSkipped)
 		}
 	}
 
+	if (!Options.bPreview && Problems.IsEmpty())
+	{
+		ForecastDiskSpace(ListedFiles, Problems);
+	}
+
 	if (!Problems.IsEmpty())
 	{
 		for (int32 Index = 1; Index < Problems.Num(); ++Index)
@@ -1750,6 +1882,15 @@ bool FAssetMoverPipeline::StagePreflight(FString& OutDetail, bool& bOutSkipped)
 		}
 		OutDetail = Problems[0];
 		return false;
+	}
+
+	// An optional, read-only inventory of each World Partition map's actors, taken before anything moves.
+	if (Report.bActorIdentityRequested && !Job.bDryRun && !Options.bPreview && bSourceExists && !bMoved && !bMoveStarted && !Inventory.Packages.IsEmpty())
+	{
+		if (!CaptureActorInventories(OutDetail))
+		{
+			return false;
+		}
 	}
 
 	int32 Maps = 0;
@@ -2089,6 +2230,19 @@ bool FAssetMoverPipeline::StageClearDestination(FString& OutDetail, bool& bOutSk
 		return false;
 	}
 
+	// Repeated here, right before the deletion: the destination may have been edited while the backup was taken. Once a clear has
+	// begun its marker exists and the files it already deleted would only look like local changes.
+	if (Options.LocalChanges == EAssetMoverLocalChangesPolicy::Block && !FPaths::FileExists(JobDir / TEXT("clear-started.txt")))
+	{
+		TArray<FString> LocalProblems;
+		CheckLocalChanges(LocalProblems);
+		if (!LocalProblems.IsEmpty())
+		{
+			OutDetail = LocalProblems[0];
+			return false;
+		}
+	}
+
 	// Written before the first deletion: from here on the old pack may be partly or wholly gone, so the replacement has to be
 	// installed. A stage that refused before this point deleted nothing and leaves no marker.
 	bool bAnythingToDelete = false;
@@ -2305,8 +2459,17 @@ bool FAssetMoverPipeline::StageRehomeActors(FString& OutDetail, bool& bOutSkippe
 	// the registry. After the disk move every actor file still records the old map path, so the maps would open empty
 	// and ResavePackages would find no actors to resave. Loading each actor file into its map through the redirect,
 	// then saving it, records the new path.
-	Report.ActorFilesRehomed = 0;
-	Report.ActorFilesNotRehomed.Reset();
+	//
+	// An actor retry (-RetryActorsFor=) redoes the chosen actor files of one map. Everything else the earlier run recorded
+	// stays as it was: the other maps' counts and failures, and this map's findings that were not selected.
+	const bool bActorRetry = !Report.RetryActorMap.IsEmpty();
+	const bool bWholeMapRetry = bActorRetry && Report.RetryActorPackages.IsEmpty();
+	if (!bActorRetry)
+	{
+		Report.ActorFilesRehomed = 0;
+		Report.ActorFilesNotRehomed.Reset();
+		Report.ActorFailures.Reset();
+	}
 
 	const TArray<FString> Maps = GetOrderedPackages(true, false);
 	int32 MapsWithActors = 0;
@@ -2315,33 +2478,78 @@ bool FAssetMoverPipeline::StageRehomeActors(FString& OutDetail, bool& bOutSkippe
 	for (int32 MapIndex = 0; MapIndex < Maps.Num(); ++MapIndex)
 	{
 		const FString& MapName = Maps[MapIndex];
+		if (bActorRetry && !MapName.Equals(Report.RetryActorMap, ESearchCase::IgnoreCase))
+		{
+			continue;
+		}
 		FString ActorsDir;
 		if (!ContentPathToDirectory(ULevel::GetExternalActorsPath(MapName), ActorsDir) || !IFileManager::Get().DirectoryExists(*ActorsDir))
 		{
 			continue;
 		}
 
+		auto IsSelected = [this, bActorRetry, bWholeMapRetry](const FString& PackageName)
+		{
+			return !bActorRetry || bWholeMapRetry || Report.RetryActorPackages.ContainsByPredicate([&PackageName](const FString& Actor) { return Actor.Equals(PackageName, ESearchCase::IgnoreCase); });
+		};
+
 		TArray<FString> Files;
 		IFileManager::Get().FindFilesRecursive(Files, *ActorsDir, *(TEXT("*") + FPackageName::GetAssetPackageExtension()), true, false);
 		TArray<FString> Packages;
+		TArray<FString> NewNotRehomed;
+		TArray<FAssetMoverActorFailure> NewFailures;
 		for (const FString& File : Files)
 		{
 			FString PackageName;
 			if (!FPackageName::TryConvertFilenameToLongPackageName(File, PackageName))
 			{
-				Report.ActorFilesNotRehomed.AddUnique(FString::Printf(TEXT("%s (not a valid package path)"), *File));
+				if (!bActorRetry)
+				{
+					NewNotRehomed.AddUnique(FString::Printf(TEXT("%s (not a valid package path)"), *File));
+					NewFailures.Add(Retry::MakeFailure(MapName, File, TEXT("invalid_path"), {}, false));
+				}
+			}
+			else if (!IsSelected(PackageName))
+			{
+				continue;
 			}
 			else if (Report.CrashedPackages.Contains(PackageName))
 			{
-				Report.ActorFilesNotRehomed.AddUnique(FString::Printf(TEXT("%s (a worker crashed on it)"), *PackageName));
+				NewNotRehomed.AddUnique(FString::Printf(TEXT("%s (a worker crashed on it)"), *PackageName));
+				NewFailures.Add(Retry::MakeFailure(MapName, PackageName, TEXT("crashed"), {}, false));
 			}
 			else
 			{
 				Packages.Add(PackageName);
 			}
 		}
+
+		// Puts what this map's pass found into the report. A retry first drops the findings it is redoing, and only those.
+		auto CommitOutcome = [this, &MapName, bActorRetry, bWholeMapRetry, &NewNotRehomed, &NewFailures]()
+		{
+			if (bActorRetry)
+			{
+				TArray<FString> Attempted = Report.RetryActorPackages;
+				Report.ActorFilesNotRehomed.RemoveAll([&](const FString& Entry)
+				{
+					return (bWholeMapRetry && Entry.StartsWith(MapName + TEXT(":")))
+						|| Attempted.ContainsByPredicate([&Entry](const FString& Actor) { return Actor.Equals(PackageInProblem(Entry), ESearchCase::IgnoreCase); });
+				});
+				Retry::MergeOutcome(Report.ActorFailures, MapName, bWholeMapRetry ? TArray<FString>() : Attempted, NewFailures);
+			}
+			else
+			{
+				Report.ActorFailures.Append(NewFailures);
+			}
+			for (const FString& Entry : NewNotRehomed)
+			{
+				Report.ActorFilesNotRehomed.AddUnique(Entry);
+			}
+		};
+
 		if (Packages.IsEmpty())
 		{
+			CommitOutcome();
 			continue;
 		}
 		if (ShouldStop(FString::Printf(TEXT("updating the actor files of %s"), *FPackageName::GetShortName(MapName)), OutDetail))
@@ -2367,9 +2575,10 @@ bool FAssetMoverPipeline::StageRehomeActors(FString& OutDetail, bool& bOutSkippe
 				if (Item.Result == TEXT("load_failed") || Item.Result == TEXT("skipped_errors"))
 				{
 					const FString Reason = Item.Messages.IsEmpty() ? FString() : (TEXT(" (") + Item.Messages[0] + TEXT(")"));
-					Report.ActorFilesNotRehomed.AddUnique(FString::Printf(
+					NewNotRehomed.AddUnique(FString::Printf(
 						TEXT("%s: the map reported load problems%s, so none of its %d actor files were rewritten"),
 						*MapName, *Reason, Packages.Num()));
+					NewFailures.Add(Retry::MakeFailure(MapName, FString(), Item.Result, Item.Messages, true));
 					ActorFilesCoveredByMapEntries += FMath::Max(0, Packages.Num() - 1);
 				}
 			}
@@ -2379,9 +2588,11 @@ bool FAssetMoverPipeline::StageRehomeActors(FString& OutDetail, bool& bOutSkippe
 			}
 			else
 			{
-				Report.ActorFilesNotRehomed.AddUnique(DescribeItem(Item));
+				NewNotRehomed.AddUnique(DescribeItem(Item));
+				NewFailures.Add(Retry::MakeFailure(MapName, Item.PackageName, Item.Result, Item.Messages, false));
 			}
 		}
+		CommitOutcome();
 		if (!SaveReport())
 		{
 			OutDetail = TEXT("Could not checkpoint the actor rehome stage.");
@@ -2598,7 +2809,12 @@ bool FAssetMoverPipeline::StageResaveMaps(FString& OutDetail, bool& bOutSkipped)
 		// while leaving a locked complete.txt behind, reviving the snapshot as an interrupted run.
 		if (!FPaths::FileExists(CompleteMarker))
 		{
-			if (!RemoveMapSnapshot(SnapshotDir, JobDir / TEXT("snapshots"), Error))
+			if (Report.bActorIdentityRequested)
+			{
+				// Kept, as bytes only (it can no longer be restored over the resave), until Verify's actor identity check passes for this map.
+				UE_LOG(LogAssetMover, Display, TEXT("Kept the snapshot folder %s until the actor identity check of %s passes."), *SnapshotDir, *MapName);
+			}
+			else if (!RemoveMapSnapshot(SnapshotDir, JobDir / TEXT("snapshots"), Error))
 			{
 				UE_LOG(LogAssetMover, Warning, TEXT("%s"), *Error);
 			}
@@ -3145,6 +3361,12 @@ bool FAssetMoverPipeline::StageVerify(FString& OutDetail, bool& bOutSkipped)
 	}
 	Report.VerifiedPackages = Verified;
 
+	// Each map's actors compared by GUID with the inventory taken before the move; map snapshots are kept until this passes.
+	if (Report.bActorIdentityRequested)
+	{
+		VerifyActorIdentity();
+	}
+
 	// Text left in files that a resave does not rewrite (import source paths, struct defaults). The redirect covers it.
 	SetProgress(0, 0, FString(), TEXT("Looking for files that still mention the old path"));
 	int32 OldPathFiles = 0;
@@ -3273,6 +3495,11 @@ FAssetMoverPipeline::EChildResult FAssetMoverPipeline::WaitForChild(FProcHandle&
 	UE_LOG(LogAssetMover, Display, TEXT("[%s] running in process %u (idle limit %.1f s, log alone %.1f s, log: %s)"),
 		*Label, ProcessId, StallSeconds, LogOnlyLimit, *ChildLogPath);
 	const double Start = FPlatformTime::Seconds();
+	// Purely observational: this entry is read by progress.json and the progress window, and never feeds back into the limits below.
+	ON_SCOPE_EXIT
+	{
+		RemoveWorkerDiagnostics(ProcessId);
+	};
 	double LastLog = 0.0;
 	double LastLogFileCheck = 0.0;
 	// On some machines a child finishes its work and shuts the engine down, then its process never ends (see
@@ -3284,6 +3511,8 @@ FAssetMoverPipeline::EChildResult FAssetMoverPipeline::WaitForChild(FProcHandle&
 	bool bTimedOut = false;
 	double LastActivity = 0.0;
 	double LastPackageProgress = 0.0;
+	double LastLogGrowth = 0.0;
+	double LastDiagnostics = -1.0;
 	int64 LogBytes = 0;
 	int64 ProgressBytes = 0;
 	// Map verification runs several children from worker threads; only the game thread reports progress and draws.
@@ -3346,6 +3575,13 @@ FAssetMoverPipeline::EChildResult FAssetMoverPipeline::WaitForChild(FProcHandle&
 			{
 				LogBytes = CurrentLogBytes;
 				LastActivity = Elapsed;
+				LastLogGrowth = Elapsed;
+			}
+			if (Elapsed - LastDiagnostics >= 1.0)
+			{
+				LastDiagnostics = Elapsed;
+				UpdateWorkerDiagnostics(AssetMover::Diagnostics::Make(Label, ProcessId, Elapsed, Elapsed - LastPackageProgress, Elapsed - LastLogGrowth,
+					StallSeconds, LogOnlyLimit, ChildLogPath));
 			}
 			const int64 Bytes = ProgressPath.IsEmpty() ? 0 : IFileManager::Get().FileSize(*ProgressPath);
 			if (Bytes <= ProgressBytes)
@@ -3459,7 +3695,7 @@ bool FAssetMoverPipeline::RunWorker(const FString& Label, const FString& Mode, c
 	const FString ProgressPath = ListDir / (Attempt + TEXT(".progress"));
 	const FString WorkerReportPath = ListDir / (Attempt + TEXT("-report.json"));
 	const FString Snapshot = JobDir / TEXT("package-snapshot");
-	const bool bSaving = Mode != TEXT("verify");
+	const bool bSaving = Mode != TEXT("verify") && Mode != TEXT("actors");
 	auto AddError = [this](FString Message)
 	{
 		FScopeLock Lock(&WorkerFailureMutex);
@@ -3637,6 +3873,14 @@ bool FAssetMoverPipeline::Finish(const FString& Status)
 	if (Status == StatusSucceeded || Status == StatusWithWarnings)
 	{
 		Report.RetryPackages.Reset();
+		Report.RetryActorMap.Reset();
+		Report.RetryActorPackages.Reset();
+		// The final resaves are done: this is what the destination holds when the pack is left alone.
+		RecordBaseline();
+	}
+	else if (Status == TEXT("rolled_back"))
+	{
+		RestoreBaselineAfterRollback();
 	}
 	// A rollback refused or stopped before it changed anything saves the move's own report instead, before the observer is shown
 	// the refusal: a process that ends while the window is open then leaves the move's state, not the refusal, on disk.

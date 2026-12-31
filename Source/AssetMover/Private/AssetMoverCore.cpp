@@ -1497,6 +1497,55 @@ namespace AssetMover
 		return true;
 	}
 
+	bool BuildFolderManifest(const TArray<TPair<FString, FString>>& LabelledFolders, FAssetMoverBackupManifest& OutManifest, FString& OutError)
+	{
+		OutManifest.Files.Reset();
+		IFileManager& Files = IFileManager::Get();
+		TArray<uint8> Buffer;
+		Buffer.SetNumUninitialized(64 * 1024);
+		for (const TPair<FString, FString>& Folder : LabelledFolders)
+		{
+			FString Root = FPaths::ConvertRelativePathToFull(Folder.Value);
+			FPaths::NormalizeDirectoryName(Root);
+			if (!Files.DirectoryExists(*Root))
+			{
+				continue;
+			}
+			TArray<FString> Found;
+			if (!ListFilesWithoutLinks(Root, Found, &OutError))
+			{
+				return false;
+			}
+			Found.Sort();
+			for (const FString& File : Found)
+			{
+				if (IsOsMetadataFilename(File))
+				{
+					continue;
+				}
+				FString FullFile = FPaths::ConvertRelativePathToFull(File);
+				FPaths::NormalizeFilename(FullFile);
+				if (!FullFile.StartsWith(Root + TEXT("/")))
+				{
+					OutError = FString::Printf(TEXT("Unexpected file path %s."), *FullFile);
+					return false;
+				}
+				const int64 Size = Files.FileSize(*FullFile);
+				const FMD5Hash Hash = FMD5Hash::HashFile(*FullFile, &Buffer);
+				if (Size < 0 || !Hash.IsValid())
+				{
+					OutError = FString::Printf(TEXT("Could not hash %s."), *FullFile);
+					return false;
+				}
+				FAssetMoverBackupFile& Entry = OutManifest.Files.AddDefaulted_GetRef();
+				Entry.RelativePath = Folder.Key / FullFile.Mid(Root.Len() + 1);
+				Entry.Size = Size;
+				Entry.Hash = LexToString(Hash);
+			}
+		}
+		return true;
+	}
+
 	namespace
 	{
 		bool ListFilesStrictNoFollow(const FString& Directory, TArray<FString>& OutFiles, FString* OutError = nullptr)

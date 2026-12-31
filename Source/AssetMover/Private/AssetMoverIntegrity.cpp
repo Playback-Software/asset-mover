@@ -63,6 +63,7 @@ namespace AssetMover
 	{
 		static const FSoftObjectPath MetadataClass(TEXT("/Script/CoreUObject.MetaData"));
 		Exports.Add(NormalizedPath);
+		ExportClasses.Add(NormalizedPath, FName(*ClassPath.ToString()));
 		const FName Name = Path.GetAssetFName();
 		if (ClassPath == MetadataClass && Path.GetSubPathString().IsEmpty() && (Name == NAME_PackageMetaData || Name == NAME_MetaData))
 		{
