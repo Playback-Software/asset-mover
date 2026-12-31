@@ -60,7 +60,7 @@ namespace AssetMover::Diagnostics
 	FString ClassifyActivity(double SecondsSincePackageProgress, double SecondsSinceLogGrowth);
 
 	FAssetMoverWorkerDiagnostics Make(const FString& Worker, int64 ProcessId, double ElapsedSeconds, double SecondsSincePackageProgress,
-		double SecondsSinceLogGrowth, double IdleLimitSeconds, double LogOnlyLimitSeconds, const FString& LogPath);
+		double SecondsSinceLogGrowth, double IdleLimitSeconds, double LogOnlyLimitSeconds, const FString& InLogPath);
 
 	/** "resave-assets: packages advancing (last 3 s ago), log 1 s ago". Observational text only. */
 	FString Describe(const FAssetMoverWorkerDiagnostics& Worker);

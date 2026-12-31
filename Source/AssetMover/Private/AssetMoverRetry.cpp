@@ -312,7 +312,7 @@ namespace AssetMover::Diagnostics
 	}
 
 	FAssetMoverWorkerDiagnostics Make(const FString& Worker, int64 ProcessId, double ElapsedSeconds, double SecondsSincePackageProgress,
-		double SecondsSinceLogGrowth, double IdleLimitSeconds, double LogOnlyLimitSeconds, const FString& LogPath)
+		double SecondsSinceLogGrowth, double IdleLimitSeconds, double LogOnlyLimitSeconds, const FString& InLogPath)
 	{
 		FAssetMoverWorkerDiagnostics Diagnostics;
 		Diagnostics.Worker = Worker;
@@ -323,7 +323,7 @@ namespace AssetMover::Diagnostics
 		Diagnostics.Activity = ClassifyActivity(SecondsSincePackageProgress, SecondsSinceLogGrowth);
 		Diagnostics.IdleLimitSeconds = IdleLimitSeconds;
 		Diagnostics.LogOnlyLimitSeconds = LogOnlyLimitSeconds;
-		Diagnostics.LogPath = LogPath;
+		Diagnostics.LogPath = InLogPath;
 		return Diagnostics;
 	}
 

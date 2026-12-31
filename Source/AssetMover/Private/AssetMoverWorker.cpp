@@ -303,7 +303,7 @@ namespace AssetMover
 					TArray<FCoreRedirect> Removals;
 					for (const FCoreRedirect* Redirect : Found)
 					{
-						if (Redirect->NewName.PackageName.ToString().StartsWith(Pair.NewRoot + TEXT("/")))
+						if (IsUnderContentPath(Redirect->NewName.PackageName.ToString(), Pair.NewRoot))
 						{
 							Removals.Add(*Redirect);
 						}
