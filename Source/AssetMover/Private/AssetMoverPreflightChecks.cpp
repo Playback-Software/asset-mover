@@ -88,7 +88,10 @@ void FAssetMoverPipeline::CheckPortability(const TMap<FString, TArray<FString>>&
 		Entry.RelativePaths = RelativeFiles(Group.SourceFolder, Listed.Find(Group.SourceFolder));
 	}
 
-	const Portability::FBudget Budget{ FMath::Max(1, Options.PathLengthBudget), Options.bStrictPathLength };
+	// The budget stands for Windows' path limit. A check against Linux rules alone only applies it when the user made it strict,
+	// so that a long but valid path does not put every move into "succeeded with warnings".
+	const bool bUseBudget = Options.bStrictPathLength || Portability::ResolveRules(Options.Portability).bWindows;
+	const Portability::FBudget Budget{ bUseBudget ? FMath::Max(1, Options.PathLengthBudget) : MAX_int32, Options.bStrictPathLength };
 	const Portability::FResult Result = Portability::Analyze(Inputs, Options.Portability, Budget);
 	Report.PortabilityTarget = Portability::ToString(Options.Portability);
 	Report.PortabilityFindings = Result.Describe(false);
@@ -318,7 +321,10 @@ bool FAssetMoverPipeline::CaptureActorInventories(FString& OutDetail)
 
 		const int32 ErrorsBefore = Report.Errors.Num();
 		FAssetMoverWorkerReport WorkerReport;
-		const bool bOk = RunWorker(FString::Printf(TEXT("identity-before-%02d-%s"), Index + 1, *FPackageName::GetShortName(Maps[Index])), TEXT("actors"), { Maps[Index] }, WorkerReport);
+		const bool bOk = RunWorker(FString::Printf(TEXT("identity-before-%02d-%s"), Index + 1, *FPackageName::GetShortName(Maps[Index])), TEXT("actors"), { Maps[Index] }, WorkerReport,
+			// An earlier move of this folder left redirects to the destination. With them, the source map would load as the
+			// copy being replaced, and the inventory would describe the old version instead of the incoming one.
+			FString::Printf(TEXT(" -SetAsideRedirectsFrom=%s -SetAsideRedirectsTo=%s"), *Job.Source, *Job.Destination));
 		FAssetMoverMapActorInventory Result;
 		if (bOk && WorkerReport.Items.Num() == 1 && WorkerReport.Items[0].Result == TEXT("loaded"))
 		{

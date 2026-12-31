@@ -2584,7 +2584,14 @@ bool FAssetMoverPipeline::StageRehomeActors(FString& OutDetail, bool& bOutSkippe
 			}
 			else if (Item.Result == TEXT("saved"))
 			{
-				++Report.ActorFilesRehomed;
+				// A retry may redo files the earlier run already counted; only one it had recorded as failed is new.
+				if (!bActorRetry || Report.ActorFilesNotRehomed.ContainsByPredicate([&Item, &MapName](const FString& Entry)
+					{
+						return Entry.StartsWith(MapName + TEXT(":")) || PackageInProblem(Entry).Equals(Item.PackageName, ESearchCase::IgnoreCase);
+					}))
+				{
+					++Report.ActorFilesRehomed;
+				}
 			}
 			else
 			{
@@ -3687,7 +3694,8 @@ FAssetMoverPipeline::EChildResult FAssetMoverPipeline::WaitForChild(FProcHandle&
 	return bTimedOut ? EChildResult::TimedOut : EChildResult::Completed;
 }
 
-bool FAssetMoverPipeline::RunWorker(const FString& Label, const FString& Mode, const TArray<FString>& Packages, FAssetMoverWorkerReport& OutReport)
+bool FAssetMoverPipeline::RunWorker(const FString& Label, const FString& Mode, const TArray<FString>& Packages, FAssetMoverWorkerReport& OutReport,
+	const FString& ExtraArguments)
 {
 	const FString ListDir = JobDir / TEXT("lists");
 	const FString Attempt = Label + TEXT("-") + FGuid::NewGuid().ToString(EGuidFormats::Digits).Right(12);
@@ -3716,7 +3724,7 @@ bool FAssetMoverPipeline::RunWorker(const FString& Label, const FString& Mode, c
 	}
 
 	const FString Arguments = FString::Printf(TEXT("-run=AssetMover -Worker=%s -List=\"%s\" -Report=\"%s\" -Progress=\"%s\" -ScanRoot=%s -Snapshot=\"%s\""),
-		*Mode, *ListPath, *WorkerReportPath, *ProgressPath, *Job.Destination, *Snapshot);
+		*Mode, *ListPath, *WorkerReportPath, *ProgressPath, *Job.Destination, *Snapshot) + ExtraArguments;
 	int32 ExitCode = 0;
 	FString ChildLogPath;
 	const bool bShowProgress = IsInGameThread();

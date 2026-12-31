@@ -236,7 +236,8 @@ private:
 		FString& OutTimeoutReason, const FString& ProgressPath = FString());
 	EChildResult WaitForChild(FProcHandle& Process, uint32 ProcessId, const FString& Label, const FString& ChildLogPath,
 		const FString& ProgressPath, double StallSeconds, int32& OutExitCode, FString& OutTimeoutReason);
-	bool RunWorker(const FString& Label, const FString& Mode, const TArray<FString>& Packages, FAssetMoverWorkerReport& OutReport);
+	bool RunWorker(const FString& Label, const FString& Mode, const TArray<FString>& Packages, FAssetMoverWorkerReport& OutReport,
+		const FString& ExtraArguments = FString());
 
 	/**
 	 * Runs a worker, then reruns the packages it deferred (loaded as a dependency of a load that logged problems) in fresh

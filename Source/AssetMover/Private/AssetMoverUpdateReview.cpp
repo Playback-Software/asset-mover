@@ -49,7 +49,7 @@ namespace AssetMover::DeepCompare
 			else if (IsTopLevelObject(Pair.Key) && !NewClass->Equals(Pair.Value, ESearchCase::IgnoreCase))
 			{
 				InOut.ChangedClasses.Add(FString::Printf(TEXT("%s: %s -> %s"), *Pair.Key, *Pair.Value, **NewClass));
-				InOut.Affected.Add(Key);
+				InOut.Affected.Add(Pair.Key);
 			}
 		}
 		TArray<FNamed> Added;
@@ -67,7 +67,7 @@ namespace AssetMover::DeepCompare
 			const bool bTop = IsTopLevelObject(Gone.Path);
 			const int32 SameKindGone = Missing.FilterByPredicate([&](const FNamed& Other) { return IsTopLevelObject(Other.Path) == bTop && Other.Class.Equals(Gone.Class, ESearchCase::IgnoreCase); }).Num();
 			TArray<FNamed> Candidates = Added.FilterByPredicate([&](const FNamed& Other) { return IsTopLevelObject(Other.Path) == bTop && Other.Class.Equals(Gone.Class, ESearchCase::IgnoreCase); });
-			InOut.Affected.Add(Gone.Path.ToLower());
+			InOut.Affected.Add(Gone.Path);
 			if (SameKindGone == 1 && Candidates.Num() == 1)
 			{
 				InOut.Renamed.Add(FString::Printf(TEXT("%s -> %s (%s)"), *Gone.Path, *Candidates[0].Path, *Gone.Class));
@@ -88,25 +88,21 @@ namespace AssetMover::DeepCompare
 		{
 			for (const FString& Import : Pair.Value)
 			{
-				const FString Key = Import.ToLower();
-				FString Matched;
-				if (Outcome.Affected.Contains(Key))
-				{
-					Matched = Key;
-				}
-				else
+				// Sets of strings ignore case; what is reported is the spelling the pack's file used.
+				const FString* Matched = Outcome.Affected.Find(Import);
+				if (!Matched)
 				{
 					// An import of a sub-object ("Foo.Foo:Component") also depends on its asset.
 					int32 Colon = INDEX_NONE;
-					if (Key.FindChar(TEXT(':'), Colon) && Outcome.Affected.Contains(Key.Left(Colon)))
+					if (Import.FindChar(TEXT(':'), Colon))
 					{
-						Matched = Key.Left(Colon);
+						Matched = Outcome.Affected.Find(Import.Left(Colon));
 					}
 				}
-				if (!Matched.IsEmpty())
+				if (Matched)
 				{
 					OutImporters.AddUnique(FString::Printf(TEXT("%s -> %s"), *Pair.Key, *Import));
-					StillImported.Add(Matched);
+					StillImported.Add(*Matched);
 				}
 			}
 		}

@@ -375,17 +375,18 @@ bool FAssetMoverDeepCompareTest::RunTest(const FString& Parameters)
 	// Who still uses what changed.
 	{
 		FOutcome Outcome;
-		Outcome.Affected.Add(TEXT("/game/p/rock.rock_old"));
+		Outcome.Affected.Add(TEXT("/Game/P/Rock.Rock_Old"));
 		Outcome.Affected.Add(TEXT("/game/p/rock.gone"));
 		TMap<FString, TArray<FString>> Imports;
-		Imports.Add(TEXT("/Game/Level/Map"), { TEXT("/Game/P/Rock.Rock_Old"), TEXT("/Game/Other/Thing.Thing") });
+		Imports.Add(TEXT("/Game/Level/Map"), { TEXT("/game/p/rock.rock_old"), TEXT("/Game/Other/Thing.Thing") });
 		Imports.Add(TEXT("/Game/Level/Prop"), { TEXT("/Game/P/Rock.Rock_Old:Component") });
 		Imports.Add(TEXT("/Game/Level/Clean"), { TEXT("/Game/P/Rock.Rock") });
 		TArray<FString> Importers, Objects;
 		FindImporters(Outcome, Imports, Importers, Objects);
 		TestEqual(TEXT("two packages import an affected object"), Importers.Num(), 2);
 		TestTrue(TEXT("a sub-object import counts"), Importers.ContainsByPredicate([](const FString& Line) { return Line.StartsWith(TEXT("/Game/Level/Prop")); }));
-		TestEqual(TEXT("only objects that are still imported are listed"), Objects, TArray<FString>({ TEXT("/game/p/rock.rock_old") }));
+		TestEqual(TEXT("only objects that are still imported are listed"), Objects, TArray<FString>({ TEXT("/Game/P/Rock.Rock_Old") }));
+		TestTrue(TEXT("and as the pack spells them"), Objects.Num() == 1 && Objects[0].Equals(TEXT("/Game/P/Rock.Rock_Old"), ESearchCase::CaseSensitive));
 	}
 	return true;
 }

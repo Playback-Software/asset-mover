@@ -105,13 +105,15 @@ int32 UAssetMoverCommandlet::Main(const FString& Params)
 			UE_LOG(LogAssetMover, Error, TEXT("Worker runs cannot be combined with -DryRun or -Preview."));
 			return 1;
 		}
-		FString ListPath, ReportPath, ProgressPath, ScanRoot, Snapshot;
+		FString ListPath, ReportPath, ProgressPath, ScanRoot, Snapshot, SetAsideFrom, SetAsideTo;
 		FParse::Value(Command, TEXT("List="), ListPath);
 		FParse::Value(Command, TEXT("Report="), ReportPath);
 		FParse::Value(Command, TEXT("Progress="), ProgressPath);
 		FParse::Value(Command, TEXT("ScanRoot="), ScanRoot);
 		FParse::Value(Command, TEXT("Snapshot="), Snapshot);
-		return AssetMover::RunWorker(WorkerMode, ListPath, ReportPath, ProgressPath, ScanRoot, Snapshot);
+		FParse::Value(Command, TEXT("SetAsideRedirectsFrom="), SetAsideFrom);
+		FParse::Value(Command, TEXT("SetAsideRedirectsTo="), SetAsideTo);
+		return AssetMover::RunWorker(WorkerMode, ListPath, ReportPath, ProgressPath, ScanRoot, Snapshot, SetAsideFrom, SetAsideTo);
 	}
 
 	Options.WorkerStallMinutes = GetDefault<UAssetMoverSettings>()->WorkerStallMinutes;

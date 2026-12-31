@@ -285,8 +285,47 @@ namespace AssetMover
 		}
 	}
 
+	namespace
+	{
+		/** Removes, in this process only, the package redirects that lead from a move's source to its destination. */
+		bool SetAsideRedirects(const FString& From, const FString& To, const TArray<FString>& Packages)
+		{
+			for (const FRedirectPair& Pair : GetRedirectsForMove(From, To))
+			{
+				TArray<FString> Probes = Packages.FilterByPredicate([&Pair](const FString& Name) { return IsUnderContentPath(Name, Pair.OldRoot); });
+				Probes.Add(Pair.OldRoot / TEXT("AssetMoverProbe"));
+				for (const FString& Probe : Probes)
+				{
+					const FCoreRedirectObjectName ProbeName(NAME_None, NAME_None, FName(*Probe));
+					TArray<const FCoreRedirect*> Found;
+					FCoreRedirects::GetMatchingRedirects(ECoreRedirectFlags::Type_Package, ProbeName, Found);
+					// Copies: removing a redirect invalidates the pointers.
+					TArray<FCoreRedirect> Removals;
+					for (const FCoreRedirect* Redirect : Found)
+					{
+						if (Redirect->NewName.PackageName.ToString().StartsWith(Pair.NewRoot + TEXT("/")))
+						{
+							Removals.Add(*Redirect);
+						}
+					}
+					if (!Removals.IsEmpty())
+					{
+						FCoreRedirects::RemoveRedirectList(Removals, TEXT("AssetMover"));
+					}
+					const FCoreRedirectObjectName Still = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Package, ProbeName);
+					if (IsUnderContentPath(Still.PackageName.ToString(), Pair.NewRoot))
+					{
+						UE_LOG(LogAssetMover, Error, TEXT("%s still redirects to %s, so the incoming package cannot be read."), *Probe, *Still.PackageName.ToString());
+						return false;
+					}
+				}
+			}
+			return true;
+		}
+	}
+
 	int32 RunWorker(const FString& ModeIn, const FString& ListPath, const FString& ReportPath, const FString& ProgressPath,
-		const FString& ScanRoot, const FString& Snapshot)
+		const FString& ScanRoot, const FString& Snapshot, const FString& SetAsideFrom, const FString& SetAsideTo)
 	{
 		const FString Mode = ModeIn.ToLower();
 		const bool bRehome = Mode == TEXT("rehome");
@@ -303,6 +342,12 @@ namespace AssetMover
 		if (!FFileHelper::LoadFileToStringArray(Packages, *ListPath))
 		{
 			UE_LOG(LogAssetMover, Error, TEXT("Could not read the package list %s."), *ListPath);
+			return 1;
+		}
+
+		// Only a reading worker may do this: a saving one must follow the project's redirects as the editor would.
+		if (bActors && !SetAsideFrom.IsEmpty() && !SetAsideTo.IsEmpty() && !SetAsideRedirects(SetAsideFrom, SetAsideTo, Packages))
+		{
 			return 1;
 		}
 
