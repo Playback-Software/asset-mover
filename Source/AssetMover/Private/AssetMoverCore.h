@@ -33,6 +33,22 @@ namespace AssetMover
 	};
 	using FExactStringSet = TSet<FString, FExactStringKeyFuncs>;
 
+	/** The same for maps (FString's own hash and == ignore case, so a plain TMap<FString, ...> merges file names that differ only in case). */
+	template <typename ValueType>
+	struct TExactStringMapKeyFuncs : TDefaultMapKeyFuncs<FString, ValueType, false>
+	{
+		static bool Matches(const FString& A, const FString& B)
+		{
+			return A.Equals(B, ESearchCase::CaseSensitive);
+		}
+		static uint32 GetKeyHash(const FString& Key)
+		{
+			return FCrc::StrCrc32(*Key);
+		}
+	};
+	template <typename ValueType>
+	using TExactStringMap = TMap<FString, ValueType, FDefaultSetAllocator, TExactStringMapKeyFuncs<ValueType>>;
+
 	// Content paths ----------------------------------------------------------
 
 	/** Trims, uses forward slashes, adds a leading slash and drops trailing ones: " Game/Castle/ " -> "/Game/Castle". */

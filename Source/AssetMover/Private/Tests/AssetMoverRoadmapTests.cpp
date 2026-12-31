@@ -523,7 +523,9 @@ bool FAssetMoverDiskSpaceTest::RunTest(const FString& Parameters)
 		TestEqual(TEXT("two volumes"), Forecast.Num(), 2);
 		TestEqual(TEXT("D peaks with the backup plus the staged copy"), Forecast[0].PeakBytes, 16 * GB);
 		TestEqual(TEXT("at the move"), Forecast[0].PeakPhase, FString(TEXT("Move")));
-		TestEqual(TEXT("C only needs its snapshot (the move frees space)"), Forecast[1].PeakBytes, 2 * GB);
+		TestEqual(TEXT("C needs no extra space: the move frees more than its snapshot takes"), Forecast[1].PeakBytes, 0ll);
+		const TArray<FPhase> SnapshotFirst = { Phase(TEXT("ResaveMaps"), { Demand(TEXT("C"), 2 * GB, 0) }), Phase(TEXT("Move"), { Demand(TEXT("C"), 0, -6 * GB) }) };
+		TestEqual(TEXT("a snapshot taken before space is freed does count"), AssetMover::DiskSpace::Forecast(SnapshotFirst, FreeOf, 0)[0].PeakBytes, 2 * GB);
 		TestTrue(TEXT("both fit with the reserve"), Forecast[0].bSufficient && Forecast[1].bSufficient);
 		const TArray<FAssetMoverSpaceForecast> Tight = AssetMover::DiskSpace::Forecast(Phases, FreeOf, 90 * GB);
 		TestFalse(TEXT("the reserve can make a volume too small"), Tight[0].bSufficient);
@@ -956,6 +958,7 @@ bool FAssetMoverRollbackPreviewTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("no rollback-before copy of the report"), FPaths::FileExists(JobDir / TEXT("rollback-before.json")));
 	TestTrue(TEXT("the preview is stored apart from the job"), FPaths::FileExists(PreviewDir / TEXT("preview.json")) && FPaths::FileExists(PreviewDir / TEXT("preview.md")));
 
+	AddExpectedError(TEXT("There is no readable report for job no-such-job-xyz"), EAutomationExpectedErrorFlags::Contains, 1);
 	TestEqual(TEXT("an unknown job cannot be previewed"), RunRollbackPreview(TEXT("no-such-job-xyz"), Options, nullptr), 1);
 	return true;
 }

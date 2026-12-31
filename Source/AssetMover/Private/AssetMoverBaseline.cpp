@@ -15,13 +15,14 @@ namespace AssetMover::Baseline
 	FChangeSet Diff(const FAssetMoverBackupManifest& Baseline, const FAssetMoverBackupManifest& Current)
 	{
 		FChangeSet Changes;
-		TMap<FString, const FAssetMoverBackupFile*> Before;
+		// Names are compared exactly: on a case-sensitive file system Foo.uasset and foo.uasset are two files.
+		TExactStringMap<const FAssetMoverBackupFile*> Before;
 		Before.Reserve(Baseline.Files.Num());
 		for (const FAssetMoverBackupFile& File : Baseline.Files)
 		{
 			Before.Add(File.RelativePath, &File);
 		}
-		TSet<FString> Seen;
+		FExactStringSet Seen;
 		for (const FAssetMoverBackupFile& File : Current.Files)
 		{
 			const FString Key = File.RelativePath;

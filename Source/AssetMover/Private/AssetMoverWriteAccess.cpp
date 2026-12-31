@@ -1,5 +1,6 @@
 #include "AssetMoverWriteAccess.h"
 
+#include "AssetMoverCore.h"
 #include "HAL/FileManager.h"
 #include "ISourceControlModule.h"
 #include "ISourceControlProvider.h"
@@ -214,15 +215,18 @@ namespace AssetMover::WriteAccess
 		}
 
 		// One query per distinct file, however many kinds of change touch it.
-		TMap<FString, TSharedPtr<ISourceControlState>> States;
+		TExactStringMap<TSharedPtr<ISourceControlState>> States;
 		if (Provider)
 		{
 			TArray<FString> Paths;
+			FExactStringSet Queued;
 			for (const FPlannedChange& Change : Changes)
 			{
-				if (Files.FileExists(*Change.Path))
+				const FString Full = FPaths::ConvertRelativePathToFull(Change.Path);
+				if (Files.FileExists(*Change.Path) && !Queued.Contains(Full))
 				{
-					Paths.AddUnique(FPaths::ConvertRelativePathToFull(Change.Path));
+					Queued.Add(Full);
+					Paths.Add(Full);
 				}
 			}
 			for (int32 Start = 0; Start < Paths.Num(); Start += StateBatchSize)

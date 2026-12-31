@@ -1,5 +1,6 @@
 #include "AssetMoverPortability.h"
 
+#include "AssetMoverCore.h"
 #include "Misc/Paths.h"
 
 namespace AssetMover::Portability
@@ -247,7 +248,11 @@ namespace AssetMover::Portability
 			{
 				const FString Exact = JoinSegments(Segments, Count);
 				TArray<FString>& Seen = Spellings.FindOrAdd(Exact.ToLower());
-				Seen.AddUnique(Exact);
+				// FString's == ignores case, so the spellings are compared exactly here.
+				if (!Seen.ContainsByPredicate([&Exact](const FString& Known) { return Known.Equals(Exact, ESearchCase::CaseSensitive); }))
+				{
+					Seen.Add(Exact);
+				}
 			}
 		}
 		TSet<FString> Collisions;
@@ -331,7 +336,7 @@ namespace AssetMover::Portability
 				CheckPathSegments(Path, Rules, GroupResult);
 			}
 			// A long run of identical findings (every file in a folder named "CON") is one finding for the folder.
-			TSet<FString> Seen;
+			FExactStringSet Seen;
 			for (const FFinding& Finding : GroupResult.Findings)
 			{
 				if (!Seen.Contains(Finding.Path + Finding.Message))
