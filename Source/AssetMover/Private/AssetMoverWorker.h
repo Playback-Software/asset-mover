@@ -12,5 +12,6 @@ namespace AssetMover
 	 * Returns 0 when every package succeeded.
 	 */
 	int32 RunWorker(const FString& Mode, const FString& ListPath, const FString& ReportPath, const FString& ProgressPath,
-		const FString& ScanRoot, const FString& Snapshot);
+		const FString& ScanRoot, const FString& Snapshot,
+		const FString& SetAsideFrom = FString(), const FString& SetAsideTo = FString());
 }

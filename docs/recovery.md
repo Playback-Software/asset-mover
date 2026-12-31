@@ -8,6 +8,12 @@ In the editor, **History** offers all of this as **Close editor and resume** and
 - `-Retry` retries reported asset, actor, resave, and verification problems as applicable. Resolve missing dependencies before retrying.
 - `-RetryPackages=<path,path>` resaves only the selected maps or regular packages from a completed job, then verifies the pack. Use package names from the job's source or destination inventory.
 
+### Retrying actors
+
+`-Resume=<JobId> -RetryActorsFor=<MapPackageName>` redoes the actor files of one map of a finished job. The job's report keeps one record per actor that did not load or save (`actorFailures` in `report.json`: owning map, actor package, category, and the package it needed when the loader said so). By default the retry covers every recorded failure of the map, or the whole map when the map itself did not load. To choose, list actor packages one per line in a file (`-RetryActorsFile=<path>`; blank lines and `#` or `//` comments are ignored) or give them with `-RetryActors=<package,package>`.
+
+Every named package must lie in that map's external actor folder and be either a recorded failure of that map or an actor file that exists now, and the map must belong to the job; otherwise nothing runs. The selection is saved to `retry-selection.json` in the job folder before the run starts, so an interrupted retry carries on with the same choice. Only the selected actor files are loaded and saved again, then the map is resaved and the pack verified; failures you did not select stay in the report.
+
 If a worker times out, check the reason and worker log in the report and make sure the process stopped before resuming. Leave the job folder intact. Resume restores an interrupted save from its snapshot before trying again. If the worker was still making progress, you can allow more time with `-Resume=<JobId> -WorkerStallMinutes=120`. See [worker timeouts](stuck-processes.md#workers-that-stop-making-progress).
 
 If the job already ran and its `report.json` is missing or unreadable, restore that job's report from a backup before resuming. Starting over with the same job ID could overwrite the only copy of a pack that was being replaced. Keep the job folder and its backups intact. Automatic editor relaunch stays blocked if the job started moving or clearing files and the report cannot be read.
@@ -40,8 +46,28 @@ Roll back newer jobs that touched the same folders first. "Newer" goes by when a
 - **Finished map restores.** When a map restore succeeds but its `restore-in-progress.txt` marker cannot be deleted, a `restore-complete.txt` naming the map is written next to it, so the finished restore no longer stops `-Relaunch` from reopening the editor.
 - **Damaged map snapshots.** A map snapshot is restored only when every file still matches what was recorded when it was taken: each map file's size and MD5, and for the snapshot's external actor and object folders the file count, total size and an MD5 over every file in them. A snapshot taken by an earlier version has no folder MD5 and is checked by count and size only. A map file in the snapshot that its marker does not list (for example a `_BuiltData` package added later), or an external actor or object folder it has no record of, also stops the restore. Names are compared exactly, so on Linux a `demo.umap` next to a recorded `Demo.umap` counts as an unrecorded file; the same goes for files in a backup that its manifest does not list. Each map's snapshot has a flat folder of its own under the job's `snapshots` folder (`Maps/Sub/Level` is kept in `snapshots/Maps~Sub~Level`), so a map inside a folder named `MapFiles`, `ExternalActors` or `ExternalObjects` never lands inside another map's snapshot. A snapshot taken by an earlier version in nested folders is still found and restored where it was taken.
 
+## Rollback preview
+
+`-PreviewRollback=<JobId>` (History: **Preview restore**) runs the checks a rollback makes, without the one write probe, and reports whether it would go ahead or the first check it would refuse on. It lists the state of the backup (integrity and ownership), newer jobs on the same folders, the live files that would be set aside and the backup files that would be restored for each folder, the redirects that would be removed or kept, the packages at the destination that would no longer exist (a replaced pack's old packages come back), the project assets that reference them, and the disk space the set-aside and staged copies need. It never writes a rollback marker, changes the job's report, invalidates a snapshot or moves a file; the preview is stored in `Saved/AssetMover/RollbackPreviews/<JobId>/`.
+
 ## Pack updates
 
 Run `-Preview` before replacing a pack. The read-only job lists added, retained, and removed packages, missing dependencies in the proposed layout, and indexed project references to packages that would be removed. Details are in `report.json` and `report.md`.
 
 Keep each pack's redirect. When Fab or the launcher adds a newer version, it lands at the old path again. Move it with **Replace** (or `-Replace`): the previous copy is backed up, removed, and replaced by the new files, which are then resaved. Replacing rather than merging stops actors that the vendor removed from coming back. Project assets that reference the pack keep working wherever the vendor kept asset names.
+
+### Local changes
+
+After a move succeeds Asset Mover records what the destination holds (size and MD5 of every file) in `Saved/AssetMover/Baselines`, tied to the job and the destination's canonical folder. The next Replace compares the destination with that record, in the preview and again just before the old copy is deleted, and reports files that are **locally modified**, **locally added** or **locally deleted**. `-LocalChanges=Warn` (the default) lists them, `Block` refuses to replace, `Allow` skips the comparison. A destination with no baseline (it was filled by an older version, or by hand), or one whose baseline describes another folder, is reported as **unknown** and never blocks, because nothing shows a file was changed. Rolling back the job puts the previous baseline back. Packages are never merged, and the full backup that every Replace takes is still the way back.
+
+### Deep compare
+
+`-Preview -DeepCompare` (and the Move page's **Review update**) reads each retained package's header and compares the objects it exports with the incoming version, after paths are normalized to the destination. It reports removed objects, objects that look renamed (one removed and one new of the same class in the same package), top-level assets whose class changed, the project packages that import any of those, and packages it could not read. It is read only and creates no redirects for what it finds.
+
+### Actor identity check
+
+With `-VerifyActorIdentity`, preflight reads each World Partition map at the source with a read-only worker and keeps the inventory (`actor-identity/` in the job folder); Verify reads the destination map the same way and compares by GUID. The report lists missing, unexpected and duplicate GUIDs, actors that are no longer visible to the map or no longer load, and any inventory that could not be completed (so the comparison is partial and says so). The incoming pack is compared with its own destination, never with the pack it replaced. A map's snapshot from before its resave is kept until its check passes; if it does not pass, the snapshot folder is named in the warnings.
+
+### Disk space
+
+Preflight forecasts, per volume, the most space the job needs at one moment: the full backup (including what a Replace backs up), the copy a cross-volume move stages beside the destination, the snapshot of the biggest package or map being resaved, and a reserve (**Minimum Free Space GB**). Space a step frees (the old destination, deleted once backed up) or never uses (a same-volume move is a rename) is subtracted, not counted twice. A volume that would be short blocks the job; the numbers are in `spaceForecast` in `report.json` and in `report.md`, and `-PlanBatch` adds them up across a batch. Asset Mover never deletes backups, quarantines or snapshots to make room.

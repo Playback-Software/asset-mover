@@ -203,15 +203,138 @@ namespace AssetMover
 		}
 	}
 
+	namespace
+	{
+		/**
+		 * Reads every actor of a World Partition map without changing anything: GUID, package, label, class, whether the actor loads, and
+		 * which actor files on disk the asset registry cannot see. The registry-visible actors come from the map's descriptors.
+		 */
+		void CollectActorInventory(UPackage* MapPackage, const FString& MapName, FLoadProblemCapture& Capture, FAssetMoverMapActorInventory& Out)
+		{
+			Out = FAssetMoverMapActorInventory();
+			Out.MapPackage = MapName;
+			UWorld* World = UWorld::FindWorldInPackage(MapPackage);
+			if (!World || !World->GetWorldPartition())
+			{
+				Out.bApplicable = false;
+				Out.bComplete = true;
+				Out.Notes.Add(TEXT("Not a World Partition map."));
+				return;
+			}
+			Out.bApplicable = true;
+
+			UWorld::InitializationValues Values;
+			Values.RequiresHitProxies(false);
+			Values.ShouldSimulatePhysics(false);
+			Values.EnableTraceCollision(false);
+			Values.CreateNavigation(false);
+			Values.CreateAISystem(false);
+			Values.AllowAudioPlayback(false);
+			Values.CreatePhysicsScene(true);
+			FScopedEditorWorld EditorWorld(World, Values);
+
+			UWorldPartition* WorldPartition = World->GetWorldPartition();
+			TSet<FName> DescriptorPackages;
+			Capture.Begin();
+			FWorldPartitionHelpers::ForEachActorDescInstance(WorldPartition, [&](const FWorldPartitionActorDescInstance* ActorDescInstance)
+			{
+				FAssetMoverActorIdentity& Actor = Out.Actors.AddDefaulted_GetRef();
+				Actor.Guid = ActorDescInstance->GetGuid().ToString(EGuidFormats::Digits);
+				Actor.ActorPackage = ActorDescInstance->GetActorPackage().ToString();
+				Actor.Label = ActorDescInstance->GetActorLabelOrName().ToString();
+				const UClass* NativeClass = ActorDescInstance->GetActorNativeClass();
+				Actor.ClassName = NativeClass ? NativeClass->GetName() : ActorDescInstance->GetBaseClass().GetAssetName().ToString();
+				Actor.bVisible = true;
+				{
+					FWorldPartitionReference Reference(WorldPartition, ActorDescInstance->GetGuid());
+					Actor.bLoadable = Reference.GetActor() != nullptr;
+				}
+				DescriptorPackages.Add(ActorDescInstance->GetActorPackage());
+				if (FWorldPartitionHelpers::ShouldCollectGarbage())
+				{
+					FWorldPartitionHelpers::DoCollectGarbage();
+				}
+				return true;
+			});
+			FDeferredMessageLog::Flush();
+			const TArray<FString> Messages = Capture.End();
+			for (int32 Index = 0; Index < Messages.Num() && Index < 5; ++Index)
+			{
+				Out.Notes.Add(Messages[Index]);
+			}
+
+			// Actor files the registry cannot see have no descriptor, so no GUID: they are recorded by package name, as not visible.
+			FString ActorsDir;
+			if (ContentPathToDirectory(ULevel::GetExternalActorsPath(MapName), ActorsDir) && IFileManager::Get().DirectoryExists(*ActorsDir))
+			{
+				TArray<FString> Files;
+				IFileManager::Get().FindFilesRecursive(Files, *ActorsDir, *(TEXT("*") + FPackageName::GetAssetPackageExtension()), true, false);
+				for (const FString& File : Files)
+				{
+					FString PackageName;
+					if (FPackageName::TryConvertFilenameToLongPackageName(File, PackageName) && !DescriptorPackages.Contains(FName(*PackageName)))
+					{
+						FAssetMoverActorIdentity& Hidden = Out.Actors.AddDefaulted_GetRef();
+						Hidden.ActorPackage = PackageName;
+						Hidden.bVisible = false;
+						Hidden.bLoadable = false;
+					}
+				}
+			}
+			Out.bComplete = true;
+		}
+	}
+
+	namespace
+	{
+		/** Removes, in this process only, the package redirects that lead from a move's source to its destination. */
+		bool SetAsideRedirects(const FString& From, const FString& To, const TArray<FString>& Packages)
+		{
+			for (const FRedirectPair& Pair : GetRedirectsForMove(From, To))
+			{
+				TArray<FString> Probes = Packages.FilterByPredicate([&Pair](const FString& Name) { return IsUnderContentPath(Name, Pair.OldRoot); });
+				Probes.Add(Pair.OldRoot / TEXT("AssetMoverProbe"));
+				for (const FString& Probe : Probes)
+				{
+					const FCoreRedirectObjectName ProbeName(NAME_None, NAME_None, FName(*Probe));
+					TArray<const FCoreRedirect*> Found;
+					FCoreRedirects::GetMatchingRedirects(ECoreRedirectFlags::Type_Package, ProbeName, Found);
+					// Copies: removing a redirect invalidates the pointers.
+					TArray<FCoreRedirect> Removals;
+					for (const FCoreRedirect* Redirect : Found)
+					{
+						if (IsUnderContentPath(Redirect->NewName.PackageName.ToString(), Pair.NewRoot))
+						{
+							Removals.Add(*Redirect);
+						}
+					}
+					if (!Removals.IsEmpty())
+					{
+						FCoreRedirects::RemoveRedirectList(Removals, TEXT("AssetMover"));
+					}
+					const FCoreRedirectObjectName Still = FCoreRedirects::GetRedirectedName(ECoreRedirectFlags::Type_Package, ProbeName);
+					if (IsUnderContentPath(Still.PackageName.ToString(), Pair.NewRoot))
+					{
+						UE_LOG(LogAssetMover, Error, TEXT("%s still redirects to %s, so the incoming package cannot be read."), *Probe, *Still.PackageName.ToString());
+						return false;
+					}
+				}
+			}
+			return true;
+		}
+	}
+
 	int32 RunWorker(const FString& ModeIn, const FString& ListPath, const FString& ReportPath, const FString& ProgressPath,
-		const FString& ScanRoot, const FString& Snapshot)
+		const FString& ScanRoot, const FString& Snapshot, const FString& SetAsideFrom, const FString& SetAsideTo)
 	{
 		const FString Mode = ModeIn.ToLower();
 		const bool bRehome = Mode == TEXT("rehome");
 		const bool bSave = Mode == TEXT("resave") || bRehome;
-		if (!bSave && Mode != TEXT("verify"))
+		// "actors" is read only, like verify: it loads each map and reports its actors, and saves nothing.
+		const bool bActors = Mode == TEXT("actors");
+		if (!bSave && Mode != TEXT("verify") && !bActors)
 		{
-			UE_LOG(LogAssetMover, Error, TEXT("Unknown worker mode '%s'. Use resave, rehome or verify."), *ModeIn);
+			UE_LOG(LogAssetMover, Error, TEXT("Unknown worker mode '%s'. Use resave, rehome, verify or actors."), *ModeIn);
 			return 1;
 		}
 
@@ -219,6 +342,12 @@ namespace AssetMover
 		if (!FFileHelper::LoadFileToStringArray(Packages, *ListPath))
 		{
 			UE_LOG(LogAssetMover, Error, TEXT("Could not read the package list %s."), *ListPath);
+			return 1;
+		}
+
+		// Only a reading worker may do this: a saving one must follow the project's redirects as the editor would.
+		if (bActors && !SetAsideFrom.IsEmpty() && !SetAsideTo.IsEmpty() && !SetAsideRedirects(SetAsideFrom, SetAsideTo, Packages))
+		{
 			return 1;
 		}
 
@@ -406,6 +535,12 @@ namespace AssetMover
 					Item.Messages.Add(TEXT("Nothing in the package could be created."));
 				}
 				++Report.Problems;
+			}
+			else if (bActors)
+			{
+				CollectActorInventory(Package, PackageName, Capture, Item.ActorInventory);
+				Item.Result = TEXT("loaded");
+				++Report.Succeeded;
 			}
 			else if (!bSave)
 			{

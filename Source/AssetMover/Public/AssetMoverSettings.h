@@ -1,6 +1,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "AssetMoverTypes.h"
 #include "Engine/DeveloperSettings.h"
 #include "AssetMoverSettings.generated.h"
 
@@ -28,6 +29,41 @@ public:
 	/** Minutes a worker can go without package progress or log growth. Log output alone can extend a step to four times this limit. */
 	UPROPERTY(config, EditAnywhere, Category = "Moving", meta = (ClampMin = "1", ClampMax = "1440"))
 	int32 WorkerStallMinutes = 30;
+
+	/**
+	 * What a Replace does when files at the destination changed since the last move recorded them. Warn lists them in the preview and
+	 * report, Block refuses, Allow skips the comparison. A destination with no recorded baseline is reported as unknown, never blocked.
+	 * Override per run with -LocalChanges=Warn|Block|Allow.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Moving")
+	EAssetMoverLocalChangesPolicy LocalChanges = EAssetMoverLocalChangesPolicy::Warn;
+
+	/** Which platforms' file naming rules projected paths are checked against. Native is the platform running the job. Override with -Portability=Native|Win64|Linux|Both. */
+	UPROPERTY(config, EditAnywhere, Category = "Portability")
+	EAssetMoverPortabilityTarget Portability = EAssetMoverPortabilityTarget::Native;
+
+	/** Longest full path, in characters, that a destination, backup, snapshot or staging file may have before preflight warns. */
+	UPROPERTY(config, EditAnywhere, Category = "Portability", meta = (ClampMin = "64", ClampMax = "32000"))
+	int32 PathLengthBudget = 240;
+
+	/** Treat a path over the budget as a problem instead of a warning. */
+	UPROPERTY(config, EditAnywhere, Category = "Portability")
+	bool bStrictPathLength = false;
+
+	/** Check that the files a move changes can be written, before anything is touched. Override with -CheckWriteAccess. */
+	UPROPERTY(config, EditAnywhere, Category = "Write access")
+	bool bCheckWriteAccess = false;
+
+	/** Whether preflight reads the source control state of the files it will change. It never checks out, locks, reverts or submits. Override with -SourceControl=Off|Check|Require. */
+	UPROPERTY(config, EditAnywhere, Category = "Write access")
+	EAssetMoverSourceControlMode SourceControl = EAssetMoverSourceControlMode::Off;
+
+	/**
+	 * Free space, in gigabytes, to leave on every volume the job writes to, on top of the most it needs at once (backup, copies,
+	 * snapshots). Asset Mover never deletes backups, quarantines or snapshots to make room.
+	 */
+	UPROPERTY(config, EditAnywhere, Category = "Moving", meta = (ClampMin = "0", ClampMax = "4096"))
+	int32 MinimumFreeSpaceGB = 10;
 
 	/** Offer to move new top-level content folders, such as a pack the launcher or Fab just added. */
 	UPROPERTY(config, EditAnywhere, Category = "New folders")

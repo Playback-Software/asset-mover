@@ -1,15 +1,21 @@
 #include "AssetMoverCommandlet.h"
 
 #include "AssetMoverBatch.h"
+#include "AssetMoverBatchPlan.h"
 #include "AssetMoverCore.h"
+#include "AssetMoverDiskSpace.h"
 #include "AssetMoverLog.h"
 #include "AssetMoverPipeline.h"
+#include "AssetMoverPortability.h"
 #include "AssetMoverProgressWindow.h"
+#include "AssetMoverRetry.h"
 #include "AssetMoverSettings.h"
+#include "AssetMoverWriteAccess.h"
 #include "AssetMoverTypes.h"
 #include "AssetMoverWorker.h"
 #include "Algo/AllOf.h"
 #include "HAL/CriticalSection.h"
+#include "Misc/FileHelper.h"
 #include "Misc/Parse.h"
 
 #if PLATFORM_LINUX
@@ -23,7 +29,11 @@ namespace
 		UE_LOG(LogAssetMover, Display, TEXT("Usage:"));
 		UE_LOG(LogAssetMover, Display, TEXT("  -run=AssetMover -Source=/Game/Pack -Destination=/Game/ThirdParty/Pack [-Replace] [-NoBackup] [-DryRun | -Preview] [-Relaunch] [-VerifyProcesses=2] [-IgnoreRunningEditors]"));
 		UE_LOG(LogAssetMover, Display, TEXT("  -run=AssetMover -Job=<path to job.json>   or   -Resume=<JobId> [-Retry | -RetryPackages=<path,path> | -Rollback]"));
-		UE_LOG(LogAssetMover, Display, TEXT("  -run=AssetMover -Batch=<manifest.json>   or   -ResumeBatch=<BatchId>"));
+		UE_LOG(LogAssetMover, Display, TEXT("  -run=AssetMover -Batch=<manifest.json>   or   -ResumeBatch=<BatchId>   or   -PlanBatch=<manifest.json> (plan only; changes nothing)"));
+		UE_LOG(LogAssetMover, Display, TEXT("  -run=AssetMover -Source=... -Destination=... -Preview [-DeepCompare]   (read only; -DeepCompare also compares exported objects and project imports)"));
+		UE_LOG(LogAssetMover, Display, TEXT("  -run=AssetMover -PreviewRollback=<JobId>   (read only; what Restore from backup would do)"));
+		UE_LOG(LogAssetMover, Display, TEXT("  -run=AssetMover -Resume=<JobId> -RetryActorsFor=<MapPackageName> [-RetryActorsFile=<path> | -RetryActors=<package,package>]"));
+		UE_LOG(LogAssetMover, Display, TEXT("  -LocalChanges=Warn|Block|Allow  -Portability=Native|Win64|Linux|Both  -CheckWriteAccess  -SourceControl=Off|Check|Require  -VerifyActorIdentity"));
 		UE_LOG(LogAssetMover, Display, TEXT("  -WorkerStallMinutes=N overrides the project worker idle limit for this run (1 to 1440 minutes, default 30)."));
 		UE_LOG(LogAssetMover, Display, TEXT("  Add -Gui to a move or -Resume to show a progress window (people); leave it out for a console-only run (scripts and agents)."));
 		UE_LOG(LogAssetMover, Display, TEXT("  -run=AssetMover -ScanOrphans [-Quarantine] [-IgnoreRunningEditors]"));
@@ -95,13 +105,15 @@ int32 UAssetMoverCommandlet::Main(const FString& Params)
 			UE_LOG(LogAssetMover, Error, TEXT("Worker runs cannot be combined with -DryRun or -Preview."));
 			return 1;
 		}
-		FString ListPath, ReportPath, ProgressPath, ScanRoot, Snapshot;
+		FString ListPath, ReportPath, ProgressPath, ScanRoot, Snapshot, SetAsideFrom, SetAsideTo;
 		FParse::Value(Command, TEXT("List="), ListPath);
 		FParse::Value(Command, TEXT("Report="), ReportPath);
 		FParse::Value(Command, TEXT("Progress="), ProgressPath);
 		FParse::Value(Command, TEXT("ScanRoot="), ScanRoot);
 		FParse::Value(Command, TEXT("Snapshot="), Snapshot);
-		return AssetMover::RunWorker(WorkerMode, ListPath, ReportPath, ProgressPath, ScanRoot, Snapshot);
+		FParse::Value(Command, TEXT("SetAsideRedirectsFrom="), SetAsideFrom);
+		FParse::Value(Command, TEXT("SetAsideRedirectsTo="), SetAsideTo);
+		return AssetMover::RunWorker(WorkerMode, ListPath, ReportPath, ProgressPath, ScanRoot, Snapshot, SetAsideFrom, SetAsideTo);
 	}
 
 	Options.WorkerStallMinutes = GetDefault<UAssetMoverSettings>()->WorkerStallMinutes;
@@ -127,6 +139,68 @@ int32 UAssetMoverCommandlet::Main(const FString& Params)
 	{
 		UE_LOG(LogAssetMover, Error, TEXT("WorkerStallMinutes must be a whole number from 1 to 1440. Use -WorkerStallMinutes=30 for the default."));
 		return 1;
+	}
+
+	// Settings give the defaults for the checks; each switch overrides its setting for this run only.
+	{
+		const UAssetMoverSettings* Settings = GetDefault<UAssetMoverSettings>();
+		Options.LocalChanges = Settings->LocalChanges;
+		Options.Portability = Settings->Portability;
+		Options.PathLengthBudget = Settings->PathLengthBudget;
+		Options.bStrictPathLength = Settings->bStrictPathLength;
+		Options.bCheckWriteAccess = Settings->bCheckWriteAccess;
+		Options.SourceControl = Settings->SourceControl;
+		Options.MinimumFreeSpaceGB = Settings->MinimumFreeSpaceGB;
+
+		FString Value;
+		if (FParse::Value(Command, TEXT("LocalChanges="), Value))
+		{
+			if (Value.Equals(TEXT("Warn"), ESearchCase::IgnoreCase)) { Options.LocalChanges = EAssetMoverLocalChangesPolicy::Warn; }
+			else if (Value.Equals(TEXT("Block"), ESearchCase::IgnoreCase)) { Options.LocalChanges = EAssetMoverLocalChangesPolicy::Block; }
+			else if (Value.Equals(TEXT("Allow"), ESearchCase::IgnoreCase)) { Options.LocalChanges = EAssetMoverLocalChangesPolicy::Allow; }
+			else
+			{
+				UE_LOG(LogAssetMover, Error, TEXT("-LocalChanges must be Warn, Block or Allow (got '%s')."), *Value);
+				return 1;
+			}
+		}
+		if (FParse::Value(Command, TEXT("Portability="), Value) && !AssetMover::Portability::TryParseTarget(Value, Options.Portability))
+		{
+			UE_LOG(LogAssetMover, Error, TEXT("-Portability must be Native, Win64, Linux or Both (got '%s')."), *Value);
+			return 1;
+		}
+		if (FParse::Value(Command, TEXT("PathLengthBudget="), Value))
+		{
+			Options.PathLengthBudget = FCString::Atoi(*Value);
+			if (Options.PathLengthBudget < 64 || Options.PathLengthBudget > 32000)
+			{
+				UE_LOG(LogAssetMover, Error, TEXT("-PathLengthBudget must be a whole number from 64 to 32000."));
+				return 1;
+			}
+		}
+		Options.bStrictPathLength |= FParse::Param(Command, TEXT("StrictPathLength"));
+		Options.bCheckWriteAccess |= FParse::Param(Command, TEXT("CheckWriteAccess"));
+		if (FParse::Value(Command, TEXT("SourceControl="), Value) && !AssetMover::WriteAccess::TryParseMode(Value, Options.SourceControl))
+		{
+			UE_LOG(LogAssetMover, Error, TEXT("-SourceControl must be Off, Check or Require (got '%s')."), *Value);
+			return 1;
+		}
+		if (FParse::Value(Command, TEXT("MinFreeSpaceGB="), Value))
+		{
+			Options.MinimumFreeSpaceGB = FCString::Atoi(*Value);
+			if (Options.MinimumFreeSpaceGB < 0 || Options.MinimumFreeSpaceGB > 4096)
+			{
+				UE_LOG(LogAssetMover, Error, TEXT("-MinFreeSpaceGB must be a whole number from 0 to 4096."));
+				return 1;
+			}
+		}
+		Options.bVerifyActorIdentity = FParse::Param(Command, TEXT("VerifyActorIdentity"));
+		Options.bDeepCompare = FParse::Param(Command, TEXT("DeepCompare"));
+		if (Options.bDeepCompare && !Options.bPreview)
+		{
+			UE_LOG(LogAssetMover, Error, TEXT("-DeepCompare belongs to a preview: add -Preview (it reads package headers and changes nothing)."));
+			return 1;
+		}
 	}
 
 	// A run started from another run's window (Resume, Restore from backup) waits for that process to let go of the
@@ -220,6 +294,26 @@ int32 UAssetMoverCommandlet::Main(const FString& Params)
 		}
 		return RunOrphanScan(bQuarantine, Options.bIgnoreRunningEditors);
 	}
+	{
+		// Read-only plans and previews: they take the project lock like any run, change nothing, and need no job.
+		FString PlanManifest;
+		FString PreviewRollbackId;
+		const bool bPlan = FParse::Value(Command, TEXT("PlanBatch="), PlanManifest);
+		const bool bPreviewRollback = FParse::Value(Command, TEXT("PreviewRollback="), PreviewRollbackId);
+		if (bPlan || bPreviewRollback)
+		{
+			FString Unused;
+			if ((bPlan && bPreviewRollback) || bDryRun || Options.bPreview || FParse::Param(Command, TEXT("Rollback")) || FParse::Param(Command, TEXT("Retry"))
+				|| FParse::Value(Command, TEXT("Batch="), Unused) || FParse::Value(Command, TEXT("ResumeBatch="), Unused) || FParse::Value(Command, TEXT("Resume="), Unused)
+				|| FParse::Value(Command, TEXT("Job="), Unused) || (bPlan && PlanManifest.IsEmpty()) || (bPreviewRollback && PreviewRollbackId.IsEmpty()))
+			{
+				UE_LOG(LogAssetMover, Error, TEXT("-PlanBatch and -PreviewRollback are read-only and stand alone: use them with -run=AssetMover only."));
+				PrintUsage();
+				return 1;
+			}
+			return bPlan ? AssetMover::RunBatchPlan(PlanManifest) : AssetMover::RunRollbackPreview(PreviewRollbackId, Options);
+		}
+	}
 	FParse::Value(Command, TEXT("VerifyProcesses="), Options.VerifyProcesses);
 	if (Options.VerifyProcesses < 1 || Options.VerifyProcesses > 4)
 	{
@@ -239,6 +333,48 @@ int32 UAssetMoverCommandlet::Main(const FString& Params)
 		}
 	}
 	Options.bRetry = FParse::Param(Command, TEXT("Retry")) || !Options.RetryPackages.IsEmpty();
+
+	FString RetryActorsFile, RetryActorsList;
+	if (FParse::Value(Command, TEXT("RetryActorsFor="), Options.RetryActorsMap, /*bShouldStopOnSeparator=*/false))
+	{
+		Options.RetryActorsMap = Options.RetryActorsMap.TrimStartAndEnd().TrimQuotes();
+		if (Options.RetryActorsMap.IsEmpty() || !Options.RetryPackages.IsEmpty() || FParse::Param(Command, TEXT("Retry")))
+		{
+			UE_LOG(LogAssetMover, Error, TEXT("-RetryActorsFor=<MapPackageName> names one map and stands alone: do not combine it with -Retry or -RetryPackages."));
+			return 1;
+		}
+		if (FParse::Value(Command, TEXT("RetryActorsFile="), RetryActorsFile))
+		{
+			FString Text;
+			if (!FFileHelper::LoadFileToString(Text, *RetryActorsFile))
+			{
+				UE_LOG(LogAssetMover, Error, TEXT("Could not read the actor selection file %s."), *RetryActorsFile);
+				return 1;
+			}
+			Options.RetryActors = AssetMover::Retry::ParseSelectionFile(Text);
+			if (Options.RetryActors.IsEmpty())
+			{
+				UE_LOG(LogAssetMover, Error, TEXT("The actor selection file %s names no packages."), *RetryActorsFile);
+				return 1;
+			}
+		}
+		if (FParse::Value(Command, TEXT("RetryActors="), RetryActorsList, /*bShouldStopOnSeparator=*/false))
+		{
+			TArray<FString> Listed;
+			RetryActorsList.ParseIntoArray(Listed, TEXT(","), true);
+			for (const FString& Actor : Listed)
+			{
+				Options.RetryActors.AddUnique(Actor.TrimStartAndEnd());
+			}
+		}
+		Options.bRetryActors = true;
+		Options.bRetry = true;
+	}
+	else if (FParse::Value(Command, TEXT("RetryActorsFile="), RetryActorsFile) || FParse::Value(Command, TEXT("RetryActors="), RetryActorsList))
+	{
+		UE_LOG(LogAssetMover, Error, TEXT("-RetryActorsFile and -RetryActors need -RetryActorsFor=<MapPackageName>."));
+		return 1;
+	}
 
 	FString BatchPath, BatchId;
 	const bool bBatch = FParse::Value(Command, TEXT("Batch="), BatchPath);

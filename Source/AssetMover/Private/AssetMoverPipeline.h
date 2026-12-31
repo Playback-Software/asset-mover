@@ -54,7 +54,40 @@ struct FAssetMoverRunOptions
 	int32 WorkerStallMinutes = 30;
 	TArray<FString> RetryPackages;
 	TArray<AssetMover::FRedirectPair> BatchRedirects;
+
+	/** With -Preview: also compare the retained packages' exported objects and the project's imports of them. */
+	bool bDeepCompare = false;
+	/** What a Replace does about files changed at the destination since the last move (-LocalChanges=). */
+	EAssetMoverLocalChangesPolicy LocalChanges = EAssetMoverLocalChangesPolicy::Warn;
+	/** Which platforms' file naming rules projected paths are checked against, and the path length budget (-Portability=). */
+	EAssetMoverPortabilityTarget Portability = EAssetMoverPortabilityTarget::Native;
+	int32 PathLengthBudget = 240;
+	bool bStrictPathLength = false;
+	/** Preflight checks that the files a move changes can be written (-CheckWriteAccess, -SourceControl=). */
+	bool bCheckWriteAccess = false;
+	EAssetMoverSourceControlMode SourceControl = EAssetMoverSourceControlMode::Off;
+	/** Compare each World Partition map's actor GUIDs before and after the move (-VerifyActorIdentity). */
+	bool bVerifyActorIdentity = false;
+	/** Free space to leave on every volume the job writes to, in gigabytes (MinimumFreeSpaceGB). */
+	int32 MinimumFreeSpaceGB = 10;
+	/** -Resume=<JobId> -RetryActorsFor=<map>: redo the actor files of one map, optionally just the ones named (-RetryActorsFile=). */
+	FString RetryActorsMap;
+	TArray<FString> RetryActors;
+	bool bRetryActors = false;
 };
+
+namespace AssetMover
+{
+	/**
+	 * -PreviewRollback=<JobId>: what Restore from backup would do, read only. Writes the preview to
+	 * Saved/AssetMover/RollbackPreviews/<JobId>, never to the job's own folder. Returns 0 when it produced a preview, 1 when it could not
+	 * (the preview says separately whether a rollback would proceed).
+	 */
+	int32 RunRollbackPreview(const FString& JobId, const FAssetMoverRunOptions& Options, FAssetMoverRollbackPreview* OutPreview = nullptr);
+
+	/** True when a preview written to OutputDir stays out of every job's folder under JobsDirectory. */
+	bool IsPreviewOutputSeparate(const FString& OutputDir, const FString& JobsDirectory);
+}
 
 /** What the person watching a run chose when it ended. */
 enum class EAssetMoverFollowUp : uint8
@@ -113,6 +146,13 @@ public:
 	int32 Run();
 	const FAssetMoverReport& GetReport() const { return Report; }
 
+	/**
+	 * Reads this job's report and works out, without writing anything to the job, what a rollback would do. Job.JobId must be set.
+	 * False with OutError when the job or its report cannot be read; a rollback that would be refused is a true result whose
+	 * OutPreview.Blocker says why.
+	 */
+	bool PreviewRollback(FAssetMoverRollbackPreview& OutPreview, FString& OutError);
+
 	/** What the person watching chose at the end (None without an observer). */
 	EAssetMoverFollowUp GetFollowUp() const { return FollowUp; }
 	bool IsUnsafeToRelaunch(FString* OutReason = nullptr) const;
@@ -124,13 +164,19 @@ private:
 
 	bool RunStage(const FString& Name, FStageBody Body, bool bAlwaysRun);
 	bool IsStageDone(const FString& Name) const;
-	/** Marks in Previous what -Retry runs again. False when there is nothing to retry or retry is blocked. */
+	/** Marks in Previous what -Retry runs again. False when there is nothing to retry or retry is blocked (RetryFailureReason says why). */
 	bool PrepareRetry(FAssetMoverReport& Previous, bool& bOutBlocked) const;
+	mutable FString RetryFailureReason;
 
 	bool PreparePaths(FString& OutError);
 
 	/** Lets the observer draw. Also rewrites progress.json at most twice a second. */
 	void Pump();
+	/** Copies the live per-worker diagnostics into Progress.Workers (game thread) and tells the observer about them. */
+	void RefreshWorkerDiagnostics();
+	/** Called from the wait loop of each worker process, possibly from several threads. */
+	void UpdateWorkerDiagnostics(const FAssetMoverWorkerDiagnostics& Diagnostics);
+	void RemoveWorkerDiagnostics(uint32 ProcessId);
 	/** Sets the current step's progress and tells the observer. */
 	void SetProgress(int32 Done, int32 Total, const FString& Current, const FString& Message);
 	void WriteProgress(bool bForce);
@@ -154,9 +200,33 @@ private:
 	bool StageVerify(FString& OutDetail, bool& bOutSkipped);
 	bool StageRollback(FString& OutDetail, bool& bOutSkipped);
 	FString FindLaterOverlappingJob() const;
+	/** Every job that changed these folders after this one did, in the order the jobs are listed. */
+	TArray<FString> FindLaterOverlappingJobs() const;
+	/**
+	 * The checks a rollback makes before it changes anything (the backup is complete, owned and intact, no newer job or unfinished
+	 * rollback overlaps, the configuration can be restored). Read-only; bProbeWrites false skips the one write probe, so a preview
+	 * leaves no file behind. bOutNeedsIniWrite is true when the rollback will edit DefaultEngine.ini.
+	 */
+	enum class ERollbackCheck : uint8 { Passed, Environment, Backup, Ownership, Overlap, Configuration };
+	bool ValidateRollbackPreconditions(FString& OutDetail, bool& bOutNeedsIniWrite, bool bProbeWrites, ERollbackCheck* OutFailedCheck = nullptr);
 	/** A job id whose rollback started but did not finish, and which touches this job's folders. */
 	FString FindOverlappingInterruptedRollback() const;
 	bool BuildPreview(FString& OutError);
+
+	// Preflight checks. Each only reads, and adds to Problems (stops the run) or Report.Warnings.
+	void CheckPortability(const TMap<FString, TArray<FString>>& Listed, TArray<FString>& Problems);
+	void CheckWriteAccess(const TMap<FString, TArray<FString>>& Listed, bool bEditsConfig, TArray<FString>& Problems);
+	void CheckLocalChanges(TArray<FString>& Problems);
+	void ForecastDiskSpace(const TMap<FString, TArray<FString>>& Listed, TArray<FString>& Problems);
+	/** Reads every World Partition map's actors at the source with a read-only worker, before anything moves. False only when a worker could not be stopped. */
+	bool CaptureActorInventories(FString& OutDetail);
+	/** Reads them again at the destination and compares by GUID. Adds to Report.ActorIdentityResults and Report.VerifyProblems. */
+	void VerifyActorIdentity();
+	/** Removes a map's committed snapshot, kept until its actor identity check passed. */
+	void ReleaseKeptSnapshot(const FString& DestinationMap);
+	/** Records the destination's files as the baseline for the next update (after a successful move), or puts the previous one back after a rollback. */
+	void RecordBaseline();
+	void RestoreBaselineAfterRollback();
 
 	bool BuildInventory(const FString& RootDir, const TArray<FString>& Files, FString& OutError);
 
@@ -166,7 +236,8 @@ private:
 		FString& OutTimeoutReason, const FString& ProgressPath = FString());
 	EChildResult WaitForChild(FProcHandle& Process, uint32 ProcessId, const FString& Label, const FString& ChildLogPath,
 		const FString& ProgressPath, double StallSeconds, int32& OutExitCode, FString& OutTimeoutReason);
-	bool RunWorker(const FString& Label, const FString& Mode, const TArray<FString>& Packages, FAssetMoverWorkerReport& OutReport);
+	bool RunWorker(const FString& Label, const FString& Mode, const TArray<FString>& Packages, FAssetMoverWorkerReport& OutReport,
+		const FString& ExtraArguments = FString());
 
 	/**
 	 * Runs a worker, then reruns the packages it deferred (loaded as a dependency of a load that logged problems) in fresh
@@ -214,6 +285,10 @@ private:
 	bool bInventoryLoaded = false;
 	FAssetMoverRunOptions Options;
 	FCriticalSection WorkerFailureMutex;
+	/** Running worker processes by process id, for progress.json. Guarded by DiagnosticsMutex. */
+	FCriticalSection DiagnosticsMutex;
+	TMap<uint32, FAssetMoverWorkerDiagnostics> LiveWorkers;
+	double LastDiagnosticsPush = 0.0;
 	TAtomic<bool> bChildStillRunning{false};
 	bool bUnsafeToRelaunch = false;
 	FString FailureStatus = TEXT("failed");

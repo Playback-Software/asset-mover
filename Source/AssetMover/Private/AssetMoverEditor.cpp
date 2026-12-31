@@ -408,7 +408,7 @@ bool FAssetMoverEditor::LaunchJob(FAssetMoverJob Job, bool bShowWindow, bool bIg
 	return true;
 }
 
-bool FAssetMoverEditor::LaunchExisting(const FString& JobId, bool bRestore, FText& OutError)
+bool FAssetMoverEditor::LaunchExisting(const FString& JobId, bool bRestore, FText& OutError, const FString& ExtraArguments)
 {
 	if (AssetMover::IsJobRunning(JobId))
 	{
@@ -473,9 +473,10 @@ bool FAssetMoverEditor::LaunchExisting(const FString& JobId, bool bRestore, FTex
 #endif
 	}
 
-	const FString Arguments = FString::Printf(TEXT("-Resume=%s%s -Relaunch%s"), *JobId, bRestore ? TEXT(" -Rollback") : TEXT(""),
-		bIgnoreRunningEditors ? TEXT(" -IgnoreRunningEditors") : TEXT(""));
-	const FString LogName = FString::Printf(TEXT("%s-%s"), bRestore ? TEXT("rollback") : TEXT("resume"), *FDateTime::UtcNow().ToString(TEXT("%Y%m%d-%H%M%S")));
+	const FString Arguments = FString::Printf(TEXT("-Resume=%s%s -Relaunch%s%s"), *JobId, bRestore ? TEXT(" -Rollback") : TEXT(""),
+		bIgnoreRunningEditors ? TEXT(" -IgnoreRunningEditors") : TEXT(""), ExtraArguments.IsEmpty() || bRestore ? TEXT("") : *(TEXT(" ") + ExtraArguments));
+	const bool bRetry = !ExtraArguments.IsEmpty() && !bRestore;
+	const FString LogName = FString::Printf(TEXT("%s-%s"), bRestore ? TEXT("rollback") : bRetry ? TEXT("retry") : TEXT("resume"), *FDateTime::UtcNow().ToString(TEXT("%Y%m%d-%H%M%S")));
 	uint32 LaunchedPid = 0;
 	if (!StartRun(JobId, Arguments, LogName, GetDefault<UAssetMoverUserSettings>()->bShowProgressWindow, LaunchedPid, OutError))
 	{

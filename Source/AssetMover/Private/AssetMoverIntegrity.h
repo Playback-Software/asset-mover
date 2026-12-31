@@ -10,6 +10,8 @@ namespace AssetMover
 		TSet<FName> Exports;
 		TSet<FName> SoftPackages;
 		TSet<FName> LegacyMetadataExports;
+		/** Class path of each recorded export (a name like /Script/Engine.StaticMesh), keyed like Exports. */
+		TMap<FName, FName> ExportClasses;
 		bool bHasInlineMetadata = false;
 
 		void RecordExport(const FSoftObjectPath& Path, const FSoftObjectPath& ClassPath, FName NormalizedPath);

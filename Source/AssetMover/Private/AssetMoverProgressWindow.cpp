@@ -1,6 +1,7 @@
 #include "AssetMoverProgressWindow.h"
 
 #include "AssetMoverCore.h"
+#include "AssetMoverRetry.h"
 #include "AssetMoverLog.h"
 #include "AssetMoverText.h"
 #include "AssetMoverWidgets.h"
@@ -169,6 +170,42 @@ struct FAssetMoverProgressWindow::FPrivate
 		return FString::Printf(TEXT("Moving %s"), *Name);
 	}
 
+	/** One line per running worker, from the live diagnostics. Only shows what the wait loop already sees; it changes nothing. */
+	FString DescribeWorkers() const
+	{
+		TArray<FString> Lines;
+		for (int32 Index = 0; Index < Progress.Workers.Num() && Index < 3; ++Index)
+		{
+			Lines.Add(AssetMover::Diagnostics::Describe(Progress.Workers[Index]));
+		}
+		if (Progress.Workers.Num() > 3)
+		{
+			Lines.Add(FString::Printf(TEXT("and %d more workers"), Progress.Workers.Num() - 3));
+		}
+		return FString::Join(Lines, TEXT("\n"));
+	}
+
+	/** Opens the log of the worker that has run longest, or the job's logs folder when none is running. */
+	void OpenWorkerLog() const
+	{
+		const FAssetMoverWorkerDiagnostics* Longest = nullptr;
+		for (const FAssetMoverWorkerDiagnostics& Worker : Progress.Workers)
+		{
+			if (!Longest || Worker.ElapsedSeconds > Longest->ElapsedSeconds)
+			{
+				Longest = &Worker;
+			}
+		}
+		if (Longest && !Longest->LogPath.IsEmpty() && FPaths::FileExists(Longest->LogPath))
+		{
+			FPlatformProcess::LaunchFileInDefaultExternalApplication(*Longest->LogPath);
+		}
+		else
+		{
+			FPlatformProcess::ExploreFolder(*(JobDir / TEXT("logs")));
+		}
+	}
+
 	TSharedRef<SWidget> BuildRunningBody()
 	{
 		return SNew(SVerticalBox)
@@ -218,6 +255,22 @@ struct FAssetMoverProgressWindow::FPrivate
 					SNew(STextBlock)
 					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
 					.Text_Lambda([this]() { return AsText(FormatElapsed(FPlatformTime::Seconds() - StartTime) + TEXT(" elapsed")); })
+				]
+			]
+			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 12.f)
+			[
+				SNew(SHorizontalBox)
+				.Visibility_Lambda([this]() { return Progress.Workers.IsEmpty() ? EVisibility::Collapsed : EVisibility::Visible; })
+				+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+				[
+					SNew(STextBlock)
+					.AutoWrapText(true)
+					.ColorAndOpacity(FSlateColor::UseSubduedForeground())
+					.Text_Lambda([this]() { return AsText(DescribeWorkers()); })
+				]
+				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+				[
+					MakeButton(TEXT("Open worker log"), [this]() { OpenWorkerLog(); })
 				]
 			]
 			+ SVerticalBox::Slot().AutoHeight()
