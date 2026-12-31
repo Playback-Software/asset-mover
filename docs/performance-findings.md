@@ -56,3 +56,34 @@ All benchmarks used synthetic data; real UE 5.8/5.9 end-to-end times (especially
 - **`VerifyProcesses` cap of 4 (`AssetMoverCommandlet.cpp:224`)**: Raising the cap helps multi-map packs on high-core machines (2–4× wall time), bounded by RAM and disk throughput.
 - **`SAssetMoverWindow` synchronous UI scans (`SAssetMoverWindow.cpp:488`, `607`, `654`, `1336`, `1405`)**: Moving `GetDirStats` and `FindInterruptedRollbackOverlap` off the Slate game thread eliminates editor UI hitches, though it doesn't shorten headless pipeline runtime.
 - **Per-job `report.json` scans in `FindLaterOverlappingJob` (`AssetMoverRollback.cpp:31`)**: Scales linearly with total historical jobs; caching a small canonical-path map per call (or a lightweight index file) matters once projects accumulate 50–200+ jobs.
+
+---
+
+## Round 2 — Log parsing, snapshot cleanup, redirect checks & buffer reuse
+
+Audited the remaining halves of `AssetMoverCore.cpp` (lines 675–1400, 3150–4200) and `AssetMoverPipeline.cpp` (lines 1–485, 745–1400).
+
+| ID | Target | Location | Est. diff | Baseline → Optimized | Gain | Type |
+|---|---|---|---:|---|---:|---|
+| **O10** | Tail-seek `ReadChildLogEnd` (64 KB vs full log) | `AssetMoverCore.cpp:1347` | ~18 LOC | 83.53 ms → 0.13 ms (64 MB log; 1,024× less RAM) | **645.5×** | Measured |
+| **O11** | Chunked `memchr` filter in `FindLoadProblemsInLog` | `AssetMoverCore.cpp:1265` | ~25 LOC | 545.21 ms → 36.75 ms (64 MB log, 2/2 true positives) | **14.8×** | Measured |
+| **O12** | Pre-filter / parallelize `CheckLiveRedirectsForPackages` | `AssetMoverCore.cpp:3095` | ~15 LOC | `O(P × R)` `FindPreviousNames` calls across 20k packages | **~4–12×** | Analytical |
+| **O13** | Single-pass marker check in `RemoveMapSnapshotImpl` | `AssetMoverPipeline.cpp:193` | ~10 LOC | 3 tree walks (`complete.txt`, `committed.txt`, delete) → 1 | **~2–3×** metadata | Analytical |
+| **O14** | Pre-reserve / stream `FMD5::Update` in `ComputeSnapshotFolderHash` | `AssetMoverPipeline.cpp:528` | ~12 LOC | 5.83 ms → 1.51 ms (20k actor entries; zero reallocs) | **3.9×** | Measured |
+| **O15** | Reuse 1 MB read buffer in `FTextSearch::SearchFile` | `AssetMoverCore.cpp:2898` | ~6 LOC | 1.93 ms → 0.71 ms (5,000 × 4 KB files) | **2.7×** | Measured |
+
+### Notes on Round 2 optimizations
+
+- **O10 — `ReadChildLogEnd` (`AssetMoverCore.cpp:1347`)**: Calls `FFileHelper::LoadFileToString` on the entire worker log (easily 50–200 MB on large packs), even though `HasLogClosed` directly below it (`AssetMoverCore.cpp:1357`) already seeks to the last 4 KB. Reading the last 64 KB (with a single 256 KB fallback if `finished execution (result ` is not found, or full read if somehow truncated further) cuts both latency and memory by orders of magnitude.
+- **O11 — `FindLoadProblemsInLog` (`AssetMoverCore.cpp:1265`)**: Currently loads the entire worker log into `FString` and calls `ParseIntoArrayLines`, allocating ~600,000 heap strings for a 64 MB log when 99.9%+ of lines are `Display:`/`Log:`. Reading in 1 MB chunks and scanning with `memchr` for `: Warning:`, `: Error:`, or `: Fatal:` before extracting a line keeps exact positive/ignored detection (including `LogInit` suppression). Check BOM up front and fall back to `LoadFileToString` for UTF-16LE logs.
+- **O12 — `CheckLiveRedirectsForPackages` (`AssetMoverCore.cpp:3095`)**: Probes `GetRedirectedName` twice and `FindPreviousNames` once for every package in the pack (`O(P × R)` when many wildcard redirects exist). Running the read-only check across cores (or pre-filtering only active redirects targeting the move's roots) avoids serial linear scans on 20,000-package packs.
+- **O13 — `RemoveMapSnapshotImpl` (`AssetMoverPipeline.cpp:193`)**: Walks each part folder (`MapFiles`, `ExternalActors`, `ExternalObjects`) twice via separate `FindFilesRecursive` calls (`complete.txt` then `committed.txt`) before `DeleteDirectory` walks it a third time. Combining both marker checks into one walk (and skipping nested-marker scans on flat `~`-separated snapshot paths, which cannot nest) removes 2–3 full walks per map.
+- **O14 — `ComputeSnapshotFolderHash` (`AssetMoverPipeline.cpp:528`)**: Appends formatted lines into an unreserved `FString Listing` inside the file loop. Streaming directly into `FMD5::Update` produces the exact same digest (100% backward-compatible with existing snapshots) with zero growing string allocations.
+- **O15 — `FTextSearch::SearchFile` (`AssetMoverCore.cpp:2898`)**: Allocates and frees a fresh 1 MB `TArray<uint8>` on every single file. Passing or keeping a reusable scratch buffer eliminates thousands of large allocations per `StageVerify` run (compounding directly with **O4**).
+
+### Combined impact across Round 1 + Round 2 (same `schema: v1`)
+
+- **Six** verified `≥10×` measured wins (**O1**: 1,352×, **O10**: 645.5×, **O2**: 38.0×, **O3**: 28.7×, **O11**: 14.8×, **O4**: 12.6×) totaling **~108 estimated LOC** combined.
+- **3.0–4.0×** fewer bytes read/hashed on 10 GB Replace moves (**O5**, ~30 LOC).
+- **Zero** behavior or recovery-invariant compromises on any ranked item.
+
