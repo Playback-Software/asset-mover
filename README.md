@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="asset-mover-title.webp" alt="Asset Mover">
+  <img src="asset-mover-title.webp" width="720" alt="Asset Mover">
 </p>
 
 <p align="center">
