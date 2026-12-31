@@ -87,3 +87,36 @@ Audited the remaining halves of `AssetMoverCore.cpp` (lines 675–1400, 3150–4
 - **3.0–4.0×** fewer bytes read/hashed on 10 GB Replace moves (**O5**, ~30 LOC).
 - **Zero** behavior or recovery-invariant compromises on any ranked item.
 
+---
+
+## Round 3 — Editor, Slate UI, and Progress Window (audit complete)
+
+Audited the remaining production files: `AssetMoverEditor.cpp`, `SAssetMoverWindow.cpp`, `AssetMoverProgressWindow.cpp`, `AssetMoverText.cpp`, `AssetMoverCommandlet.cpp`, `AssetMoverWidgets.cpp`, `AssetMoverModule.cpp`, and `AssetMoverCore.cpp:1–310`.
+
+| ID | Target | Location | Est. diff | Baseline → Optimized | Gain | Type |
+|---|---|---|---:|---|---:|---|
+| **O16** | Single-pass `TObjectIterator<UPackage>` in `ProcessRemovedMaps` | `AssetMoverEditor.cpp:851`, `AssetMoverCore.cpp:4380` | ~18 LOC | 43.09 ms → 2.26 ms (20 deleted maps × 4 paths, 50k loaded) | **19.1×** | Measured |
+| **O17** | Reuse `Group.Files` instead of re-walking in `ProcessRemovedMaps` | `AssetMoverEditor.cpp:895` | ~8 LOC | Removes duplicate full tree walk per quarantined orphan dir | **~2×** metadata | Analytical |
+| **O18a** | Sum `Report.BackupRoots` bytes in `RebuildBackups` | `SAssetMoverWindow.cpp:1405` | ~10 LOC | 90.74 ms → <0.001 ms (5,000-file backup; no disk walk on UI thread) | **>10,000×** | Measured |
+| **O18b** | Debounce `OnTextChanged` → `RefreshChecks()` | `SAssetMoverWindow.cpp:312`, `607`, `654` | ~15 LOC | Eliminates full config/redirect/dir-stat scans on every keystroke | Eliminates UI hitches | Analytical |
+| **O19** | Skip `FLogTail::TakeIfChanged` + `SetText` while `Details` collapsed | `AssetMoverProgressWindow.cpp:697` | ~4 LOC | Avoids 30 Hz join + Slate text layout of 400 mono lines when hidden | Eliminates wasted UI work | Analytical |
+
+### Notes on Round 3 optimizations
+
+- **O16 — `ProcessRemovedMaps` (`AssetMoverEditor.cpp:851`)**: Calls `IsAnyPackageLoadedUnder` (a full `TObjectIterator<UPackage>` scan over every loaded package in the editor) separately for each external actors/objects path of each removed map (`4 × N` full scans). Checking all prefixes in one pass with a leading `/Game/__External` fast-reject cuts 80 scans down to 1.
+- **O17 — `ProcessRemovedMaps` (`AssetMoverEditor.cpp:895`)**: Discards `Group.Files` already returned by `FindOrphanedExternalFiles(true)` and calls `GetDirStats(Directory)` immediately afterward, before `QuarantineDirectories` walks the folder a third time.
+- **O18a — `RebuildBackups` (`SAssetMoverWindow.cpp:1405`)**: Walks every historical backup directory synchronously on the Slate UI thread on every Cleanup tab open/refresh. Summing `Report.BackupRoots` (already loaded from `report.json`) and falling back to `GetDirStats` only for legacy v0.1.0 reports lacking `BackupRoots` eliminates multi-second UI freezes on large projects. (*Safety:* display-only; delete still runs `IsBackupOwnedByCurrentProject` and `DeleteDirectoryNoFollow`.)
+- **O18b — `DestinationBox` `OnTextChanged` (`SAssetMoverWindow.cpp:312`)**: Runs `AddRedirectsToIniFile`, `CheckEngineConfigLayersForRedirectClears`, `GetDirStats` on all 3 destination trees (when Replace is enabled), and `FindInterruptedRollbackOverlap` on every character typed. Debouncing (150–250 ms) or moving disk walks to `OnTextCommitted` eliminates per-keystroke stalls.
+- **O19 — `FLogTail` (`AssetMoverProgressWindow.cpp:697`)**: Joins up to 400 lines and updates `STextBlock` + `ScrollToEnd` up to 30 times/sec even when the default-collapsed `Details` pane is closed. Gating behind `IsExpanded()` removes idle Slate shaping overhead.
+
+## Complete audit summary (Rounds 1–3, commit `46e5428`)
+
+All production `.cpp` files in `Source/AssetMover/Private/` have been audited.
+
+- **19 optimizations identified (`O1`–`O19`)**: 8 measured **`≥10×`** wins (**O18a**: >10,000×, **O1**: 1,352×, **O10**: 645.5×, **O2**: 38.0×, **O3**: 28.7×, **O16**: 19.1×, **O11**: 14.8×, **O4**: 12.6×) totaling **~136 estimated LOC**.
+- **67–75% I/O cut** on 10 GB Replace moves (**O5**, ~30 LOC).
+- **Consciously excluded from blind change:** per-package `FinishAllCompilation()` (warning attribution), `WriteTextAtomically` / `QuarantineDirectories` `fsync()` (crash durability), `SAssetMoverWindow` orphan re-verification on click (TOCTOU safety).
+
+Optimization discovery is exhausted at commit `46e5428`. Next step is applying and validating patches (starting with `O1`, `O10`, `O2`, `O3`, `O18a`, `O16`, `O11`, `O4`, then `O5`) on a UE 5.8.4 / 5.9.0 build host.
+
+
