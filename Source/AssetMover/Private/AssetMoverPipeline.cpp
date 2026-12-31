@@ -4128,6 +4128,43 @@ void FAssetMoverPipeline::WriteSummary() const
 	AddList(TEXT("Preview packages removed"), Report.Preview.Removed);
 	AddList(TEXT("Preview missing dependencies"), Report.Preview.MissingDependencies);
 	AddList(TEXT("Preview outside references to removed packages"), Report.Preview.OutsideReferencers);
+	if (!Report.Preview.LocalChangesState.IsEmpty())
+	{
+		Lines.Add(FString());
+		Lines.Add(TEXT("## Local changes at the destination"));
+		Lines.Add(FString());
+		Lines.Add(FString::Printf(TEXT("State: %s. %s"), *Report.Preview.LocalChangesState, *Report.Preview.LocalChangesNote));
+	}
+	AddList(TEXT("Locally modified since the last move"), Report.Preview.LocallyModified);
+	AddList(TEXT("Locally added since the last move"), Report.Preview.LocallyAdded);
+	AddList(TEXT("Locally deleted since the last move"), Report.Preview.LocallyDeleted);
+	AddList(TEXT("Removed objects (deep compare)"), Report.Preview.RemovedObjects);
+	AddList(TEXT("Renamed objects (deep compare)"), Report.Preview.RenamedObjects);
+	AddList(TEXT("Changed asset classes (deep compare)"), Report.Preview.ChangedClasses);
+	AddList(TEXT("Referenced objects that will be missing (deep compare)"), Report.Preview.MissingReferencedObjects);
+	AddList(TEXT("Project packages that import them (deep compare)"), Report.Preview.ProjectImporters);
+	AddList(TEXT("Not readable (deep compare)"), Report.Preview.UnreadablePackages);
+	AddList(TEXT("Portability findings"), Report.PortabilityFindings);
+	AddList(TEXT("Read-only files"), Report.WriteAccess.ReadOnly);
+	AddList(TEXT("Files locked by someone else"), Report.WriteAccess.LockedElsewhere);
+	AddList(TEXT("Files with unknown source control state"), Report.WriteAccess.Unknown);
+	{
+		TArray<FString> Space;
+		for (const FAssetMoverSpaceForecast& Forecast : Report.SpaceForecast)
+		{
+			Space.Add(AssetMover::DiskSpace::Describe(Forecast) + (Forecast.bSufficient ? FString() : FString(TEXT(" Not enough."))));
+		}
+		AddList(TEXT("Disk space forecast"), Space);
+	}
+	{
+		TArray<FString> Failures;
+		for (const FAssetMoverActorFailure& Failure : Report.ActorFailures)
+		{
+			Failures.Add(FString::Printf(TEXT("%s: %s (%s%s)"), *ShortName(Failure.OwningMap), Failure.ActorPackage.IsEmpty() ? TEXT("every actor file") : *Failure.ActorPackage, *Failure.Category,
+				Failure.Dependency.IsEmpty() ? TEXT("") : *FString::Printf(TEXT(", needs %s"), *Failure.Dependency)));
+		}
+		AddList(TEXT("Actor failures (retry with -RetryActorsFor)"), Failures);
+	}
 
 	Lines.Add(FString());
 	Lines.Add(TEXT("## Numbers"));

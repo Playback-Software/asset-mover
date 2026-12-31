@@ -2,9 +2,12 @@
 
 #include "AssetMoverCore.h"
 #include "AssetMoverEditor.h"
+#include "AssetMoverPipeline.h"
+#include "AssetMoverPortability.h"
 #include "AssetMoverSettings.h"
 #include "AssetMoverText.h"
 #include "AssetMoverTypes.h"
+#include "AssetMoverUpdateReview.h"
 #include "AssetMoverWidgets.h"
 #include "AssetRegistry/AssetRegistryModule.h"
 #include "ContentBrowserModule.h"
@@ -16,7 +19,9 @@
 #include "HAL/PlatformMisc.h"
 #include "HAL/PlatformProcess.h"
 #include "IContentBrowserSingleton.h"
+#include "Misc/FileHelper.h"
 #include "Misc/MessageDialog.h"
+#include "Misc/ScopedSlowTask.h"
 #include "Misc/PackageName.h"
 #include "Styling/AppStyle.h"
 #include "Styling/StyleColors.h"
@@ -223,6 +228,10 @@ private:
 	void RebuildNewPacks();
 	void StartMove();
 	FString GetSuggestedName() const;
+	/** Compares the destination with its recorded baseline and, when asked, the retained packages with the incoming ones. Reads only. */
+	void RunReview();
+	void RebuildReview();
+	FString GetReviewKey() const { return FString::Printf(TEXT("%s|%s|%d"), *SourcePath, *Destination, bDeepCompare ? 1 : 0); }
 
 	FString SourcePath;
 	FString Destination;
@@ -232,6 +241,13 @@ private:
 	bool bReplace = false;
 	bool bShowWindow = true;
 	bool bOtherEditorIsDifferentProject = false;
+
+	// Review update: what the last review of this source and destination found.
+	bool bDeepCompare = false;
+	FString ReviewKey;
+	FAssetMoverPreview ReviewPreview;
+	TArray<FString> ReviewLines;
+	TSharedPtr<SVerticalBox> ReviewBox;
 
 	// From the asset registry and the disk, when the source changes.
 	int32 PackageCount = 0;
@@ -359,6 +375,32 @@ void SAssetMoverMovePanel::Construct(const FArguments& InArgs)
 			[
 				MakeCheckBox(bShowWindow, TEXT("Show the progress window"),
 					TEXT("A window shows each step while the editor is closed. Off: a console window shows the log instead. The default is in Editor Preferences > Plugins > Asset Mover."))
+			]
+
+			// Review update (only when replacing)
+			+ SVerticalBox::Slot().AutoHeight().Padding(Section)
+			[
+				SNew(SVerticalBox)
+				.Visibility_Lambda([this]() { return bReplace && bDestinationExists ? EVisibility::Visible : EVisibility::Collapsed; })
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 4.f)[ MakeSectionTitle(TEXT("Review update")) ]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 4.f)
+				[
+					MakeHint(LOCTEXT("ReviewHint", "Compares this pack with the copy it replaces, and lists files someone changed there by hand since the last move. It only reads; nothing is merged, redirected or changed."))
+				]
+				+ SVerticalBox::Slot().AutoHeight()
+				[
+					MakeCheckBox(bDeepCompare, TEXT("Also compare exported objects and project references"),
+						TEXT("Reads package headers to find objects the new version removes, renames or reclassifies, and project assets that still use them. Can take a minute on a big pack."),
+						true, EVisibility::Visible, [this]() { ReviewLines.Reset(); ReviewKey.Reset(); RebuildReview(); RefreshChecks(); })
+				]
+				+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 4.f, 0.f, 6.f).HAlign(HAlign_Left)
+				[
+					MakeButton(TEXT("Review update"), [this]() { RunReview(); }, false, TAttribute<bool>::CreateLambda([this]() { return !SourcePath.IsEmpty() && bReplace && bDestinationExists; }))
+				]
+				+ SVerticalBox::Slot().AutoHeight()
+				[
+					SAssignNew(ReviewBox, SVerticalBox)
+				]
 			]
 
 			// Checks
@@ -525,6 +567,49 @@ FString SAssetMoverMovePanel::GetSuggestedName() const
 	return Destination + TEXT("_New");
 }
 
+void SAssetMoverMovePanel::RunReview()
+{
+	if (SourcePath.IsEmpty() || !bReplace || !bDestinationExists)
+	{
+		return;
+	}
+	FScopedSlowTask Slow(0.f, LOCTEXT("Reviewing", "Comparing the pack with the one it replaces..."));
+	Slow.MakeDialog();
+	ReviewPreview = FAssetMoverPreview();
+	FString Error;
+	bool bOk = AssetMover::BuildLocalChanges(Destination, ReviewPreview, Error);
+	if (bOk && bDeepCompare)
+	{
+		bOk = AssetMover::BuildDeepCompare(SourcePath, Destination, ReviewPreview, Error);
+	}
+	ReviewKey = GetReviewKey();
+	ReviewLines = bOk ? AssetMover::DescribeUpdateReview(ReviewPreview) : TArray<FString>{ FString::Printf(TEXT("The review could not finish: %s"), *Error) };
+	if (bOk && ReviewLines.IsEmpty())
+	{
+		ReviewLines.Add(TEXT("Nothing to report."));
+	}
+	RebuildReview();
+	RefreshChecks();
+}
+
+void SAssetMoverMovePanel::RebuildReview()
+{
+	ReviewBox->ClearChildren();
+	if (ReviewKey != GetReviewKey() || ReviewLines.IsEmpty())
+	{
+		return;
+	}
+	TSharedRef<SVerticalBox> Lines = SNew(SVerticalBox);
+	for (const FString& Line : ReviewLines)
+	{
+		Lines->AddSlot().AutoHeight().Padding(0.f, 2.f)[ SNew(STextBlock).AutoWrapText(true).Text(AsText(Line)) ];
+	}
+	ReviewBox->AddSlot().AutoHeight()
+	[
+		SNew(SBorder).BorderImage(AssetMover::Widgets::GetRecessedBrush()).Padding(12.f)[ Lines ]
+	];
+}
+
 void SAssetMoverMovePanel::RefreshChecks()
 {
 	using AssetMover::Text::ESeverity;
@@ -598,6 +683,32 @@ void SAssetMoverMovePanel::RefreshChecks()
 			}
 		}
 
+		// Names the other platform's file system would refuse (reserved names, trailing periods...), before any file is read.
+		{
+			AssetMover::Portability::FResult NameResult;
+			FString Mount, Relative;
+			AssetMover::SplitMount(Destination, Mount, Relative);
+			AssetMover::Portability::CheckPathSegments(Relative, AssetMover::Portability::ResolveRules(GetDefault<UAssetMoverSettings>()->Portability), NameResult);
+			if (NameResult.HasBlocking())
+			{
+				Add(ESeverity::Error, false, TEXT("The destination name will not work on every platform you check"), FString::Join(NameResult.Describe(true), TEXT("\n")));
+			}
+		}
+		if (bReplace && ReviewKey == GetReviewKey() && !ReviewPreview.LocalChangesState.IsEmpty())
+		{
+			const bool bBlock = GetDefault<UAssetMoverSettings>()->LocalChanges == EAssetMoverLocalChangesPolicy::Block;
+			if (ReviewPreview.LocalChangesState == TEXT("changes"))
+			{
+				Add(bBlock ? ESeverity::Error : ESeverity::Warning, !bBlock, FString::Printf(TEXT("%d files at %s changed since the last move"),
+						ReviewPreview.LocallyModified.Num() + ReviewPreview.LocallyAdded.Num() + ReviewPreview.LocallyDeleted.Num(), *Destination),
+					bBlock ? TEXT("Local Changes is set to Block in Project Settings > Plugins > Asset Mover. Replace overwrites them; they stay in the backup.") : TEXT("Replace overwrites them. They stay in the backup, and packages are never merged."));
+			}
+			else if (ReviewPreview.LocalChangesState == TEXT("unknown"))
+			{
+				Add(ESeverity::Warning, true, TEXT("Local changes at the destination could not be checked"), ReviewPreview.LocalChangesNote);
+			}
+		}
+
 		const bool bNeedsBackup = bBackup || bReplace;
 		if (bNeedsBackup)
 		{
@@ -620,10 +731,11 @@ void SAssetMoverMovePanel::RefreshChecks()
 			uint64 Total = 0, Free = 0;
 			if (FPlatformMisc::GetDiskTotalAndFreeSpace(ExistingParent, Total, Free))
 			{
-				const bool bEnough = Free >= static_cast<uint64>(Needed * 1.1);
+				const uint64 Reserve = static_cast<uint64>(GetDefault<UAssetMoverSettings>()->MinimumFreeSpaceGB) * 1024ull * 1024ull * 1024ull;
+				const bool bEnough = Free >= static_cast<uint64>(Needed * 1.1) + Reserve;
 				Add(bEnough ? ESeverity::Info : ESeverity::Error, bEnough,
 					bEnough ? TEXT("Enough disk space for the backup") : TEXT("Not enough disk space for the backup"),
-					FString::Printf(TEXT("Needs %s, %s free.%s"), *AssetMover::Text::FormatBytes(Needed), *AssetMover::Text::FormatBytes(static_cast<int64>(Free)),
+					FString::Printf(TEXT("Needs %s plus a %s reserve, %s free.%s"), *AssetMover::Text::FormatBytes(Needed), *AssetMover::Text::FormatBytes(static_cast<int64>(Reserve)), *AssetMover::Text::FormatBytes(static_cast<int64>(Free)),
 						bEnough ? TEXT("") : TEXT(" Free up space, or choose another backup folder in Project Settings > Plugins > Asset Mover.")));
 			}
 		}
@@ -718,6 +830,10 @@ void SAssetMoverMovePanel::RefreshChecks()
 void SAssetMoverMovePanel::RebuildChecks()
 {
 	using AssetMover::Text::ESeverity;
+	if (ReviewBox.IsValid())
+	{
+		RebuildReview();
+	}
 	bCanMove = !SourcePath.IsEmpty() && !Checks.ContainsByPredicate([](const FCheck& Check) { return !Check.bOk; });
 	// Problems first, then warnings, then what is fine.
 	Checks.StableSort([](const FCheck& A, const FCheck& B)
@@ -841,12 +957,16 @@ private:
 
 	void RebuildList();
 	void RebuildDetails();
+	/** Shows what Restore from backup would do, without changing anything (see -PreviewRollback). */
+	void PreviewRestore(const FString& JobId);
 	const FJobRow* GetSelected() const;
 	FString GetShownStatus(const FJobRow& Row) const;
 
 	SAssetMoverWindow* Owner = nullptr;
 	TArray<FJobRow> Rows;
 	FString SelectedJobId;
+	/** Failed actor files ticked for "Retry selected findings", by owning map. */
+	TMap<FString, TSet<FString>> SelectedActors;
 	TSharedPtr<SVerticalBox> ListBox;
 	TSharedPtr<SBox> DetailsBox;
 };
@@ -1096,6 +1216,30 @@ void SAssetMoverHistoryPanel::RebuildDetails()
 			})
 		];
 	}
+	const bool bFinishedOk = Report.Status == TEXT("succeeded") || Report.Status == TEXT("succeeded_with_warnings");
+	if (!Row->bRunning && bFinishedOk
+		&& (!Report.PackagesNotResaved.IsEmpty() || !Report.VerifyProblems.IsEmpty() || !Report.ActorFilesNotRehomed.IsEmpty() || !Report.CrashedPackages.IsEmpty()))
+	{
+		Actions->AddSlot()
+		[
+			MakeButton(TEXT("Retry failed assets"), [JobId]()
+			{
+				FText Error;
+				if (!FAssetMoverEditor::LaunchExisting(JobId, false, Error, TEXT("-Retry")))
+				{
+					FMessageDialog::Open(EAppMsgType::Ok, Error, LOCTEXT("LaunchFailedTitle", "Asset Mover"));
+				}
+			}, false, true, TEXT("Closes the editor and redoes only what failed: packages left as they were, actor files that were not rewritten, and the checks that found problems."))
+		];
+	}
+	if (Row->bHasReport && !Row->bRunning && Report.Status != TEXT("rolled_back"))
+	{
+		Actions->AddSlot()
+		[
+			MakeButton(TEXT("Preview restore"), [this, JobId]() { PreviewRestore(JobId); }, false, true,
+				TEXT("Shows what Restore from backup would do: backup checks, newer jobs, files that are set aside and put back, redirects, and project assets that would lose a package. Changes nothing."))
+		];
+	}
 	if (FPaths::FileExists(JobDir / TEXT("report.md")))
 	{
 		Actions->AddSlot()[ MakeButton(TEXT("Open report"), [JobDir]() { FPlatformProcess::LaunchFileInDefaultExternalApplication(*(JobDir / TEXT("report.md"))); }) ];
@@ -1116,6 +1260,104 @@ void SAssetMoverHistoryPanel::RebuildDetails()
 		Findings->SetFindings(Text::DescribeFindings(Report));
 	}
 
+	if (!Row->bRunning && bFinishedOk && !Report.ActorFailures.IsEmpty())
+	{
+		// Failed actor files by map, each map with its own retry. Only a map's recorded findings can be chosen; the rest are kept as they are.
+		Box->AddSlot().AutoHeight().Padding(0.f, 0.f, 0.f, 4.f)[ MakeSectionTitle(TEXT("Failed actors")) ];
+		Box->AddSlot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)
+		[
+			MakeHint(LOCTEXT("FailedActorsHint", "Retrying closes the editor, then loads and saves just these actor files again, resaves their map if needed, and checks it. Findings you do not select stay on record."))
+		];
+		TArray<FString> MapOrder;
+		for (const FAssetMoverActorFailure& Failure : Report.ActorFailures)
+		{
+			MapOrder.AddUnique(Failure.OwningMap);
+		}
+		for (const FString& MapName : MapOrder)
+		{
+			TArray<const FAssetMoverActorFailure*> Failures;
+			for (const FAssetMoverActorFailure& Failure : Report.ActorFailures)
+			{
+				if (Failure.OwningMap == MapName)
+				{
+					Failures.Add(&Failure);
+				}
+			}
+			TSharedRef<SVerticalBox> MapBox = SNew(SVerticalBox);
+			MapBox->AddSlot().AutoHeight().Padding(0.f, 0.f, 0.f, 4.f)
+			[
+				SNew(SHorizontalBox)
+				+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+				[
+					SNew(STextBlock).Font(FCoreStyle::GetDefaultFontStyle("Bold", 10))
+					.Text(AsText(FString::Printf(TEXT("%s (%d)"), *Text::ShortName(MapName), Failures.Num())))
+				]
+				+ SHorizontalBox::Slot().AutoWidth().Padding(6.f, 0.f)
+				[
+					MakeButton(TEXT("Retry actors in this map"), [JobId, MapName]()
+					{
+						FText Error;
+						if (!FAssetMoverEditor::LaunchExisting(JobId, false, Error, FString::Printf(TEXT("-RetryActorsFor=%s"), *MapName)))
+						{
+							FMessageDialog::Open(EAppMsgType::Ok, Error, LOCTEXT("LaunchFailedTitle", "Asset Mover"));
+						}
+					})
+				]
+			];
+			int32 Shown = 0;
+			for (const FAssetMoverActorFailure* Failure : Failures)
+			{
+				if (Failure->ActorPackage.IsEmpty() || ++Shown > 40)
+				{
+					continue;
+				}
+				const FString Package = Failure->ActorPackage;
+				const FString Why = Failure->Dependency.IsEmpty() ? Failure->Category : FString::Printf(TEXT("%s: needs %s"), *Failure->Category, *Failure->Dependency);
+				MapBox->AddSlot().AutoHeight()
+				[
+					SNew(SCheckBox)
+					.IsChecked_Lambda([this, MapName, Package]() { const TSet<FString>* Set = SelectedActors.Find(MapName); return Set && Set->Contains(Package) ? ECheckBoxState::Checked : ECheckBoxState::Unchecked; })
+					.OnCheckStateChanged_Lambda([this, MapName, Package](ECheckBoxState State)
+					{
+						if (State == ECheckBoxState::Checked) { SelectedActors.FindOrAdd(MapName).Add(Package); }
+						else { SelectedActors.FindOrAdd(MapName).Remove(Package); }
+					})
+					[
+						SNew(STextBlock).Text(AsText(FString::Printf(TEXT("%s  (%s)"), *Package, *Why))).OverflowPolicy(ETextOverflowPolicy::MiddleEllipsis)
+					]
+				];
+			}
+			MapBox->AddSlot().AutoHeight().Padding(0.f, 4.f, 0.f, 0.f).HAlign(HAlign_Left)
+			[
+				MakeButton(TEXT("Retry selected findings"), [this, JobId, JobDir, MapName]()
+				{
+					const TSet<FString>* Chosen = SelectedActors.Find(MapName);
+					if (!Chosen || Chosen->IsEmpty())
+					{
+						FMessageDialog::Open(EAppMsgType::Ok, LOCTEXT("NothingSelected", "Tick the actor files to retry first."), LOCTEXT("LaunchFailedTitle", "Asset Mover"));
+						return;
+					}
+					// Saved by the editor and read by the run, which checks every entry against this job and map before it changes anything.
+					const FString RequestPath = JobDir / TEXT("retry-request.txt");
+					if (!FFileHelper::SaveStringArrayToFile(Chosen->Array(), *RequestPath))
+					{
+						FMessageDialog::Open(EAppMsgType::Ok, FText::Format(LOCTEXT("RequestWriteFailed", "Could not write {0}."), AsText(RequestPath)), LOCTEXT("LaunchFailedTitle", "Asset Mover"));
+						return;
+					}
+					FText Error;
+					if (!FAssetMoverEditor::LaunchExisting(JobId, false, Error, FString::Printf(TEXT("-RetryActorsFor=%s -RetryActorsFile=\"%s\""), *MapName, *RequestPath)))
+					{
+						FMessageDialog::Open(EAppMsgType::Ok, Error, LOCTEXT("LaunchFailedTitle", "Asset Mover"));
+					}
+				})
+			];
+			Box->AddSlot().AutoHeight().Padding(0.f, 0.f, 0.f, 12.f)
+			[
+				SNew(SBorder).BorderImage(AssetMover::Widgets::GetRecessedBrush()).Padding(10.f)[ MapBox ]
+			];
+		}
+	}
+
 	if (Text::IsRollback(Report))
 	{
 		static const TArray<FString> RollbackOnly = { TEXT("Rollback") };
@@ -1130,6 +1372,40 @@ void SAssetMoverHistoryPanel::RebuildDetails()
 	Steps->SetStages(Text::GetMoveStageNames(), Report.Stages, FString());
 
 	DetailsBox->SetContent(Box);
+}
+
+void SAssetMoverHistoryPanel::PreviewRestore(const FString& JobId)
+{
+	FScopedSlowTask Slow(0.f, LOCTEXT("PreviewingRestore", "Checking what a restore would do..."));
+	Slow.MakeDialog();
+	FAssetMoverRunOptions Options;
+	Options.MinimumFreeSpaceGB = GetDefault<UAssetMoverSettings>()->MinimumFreeSpaceGB;
+	FAssetMoverRollbackPreview Preview;
+	if (AssetMover::RunRollbackPreview(JobId, Options, &Preview) != 0)
+	{
+		FMessageDialog::Open(EAppMsgType::Ok, LOCTEXT("PreviewFailed", "The restore preview could not be made. The Output Log has the reason."), LOCTEXT("PreviewTitle", "Preview restore"));
+		return;
+	}
+	using AssetMover::Text::FormatBytes;
+	int32 LiveFiles = 0, RestoreFiles = 0;
+	int64 LiveBytes = 0, RestoreBytes = 0;
+	for (const FAssetMoverRollbackFolder& Folder : Preview.Folders)
+	{
+		LiveFiles += Folder.LiveFiles;
+		LiveBytes += Folder.LiveBytes;
+		RestoreFiles += Folder.RestoreFiles;
+		RestoreBytes += Folder.RestoreBytes;
+	}
+	FString Message = Preview.bWouldProceed ? FString(TEXT("A restore would go ahead.")) : FString::Printf(TEXT("A restore would be refused: %s"), *Preview.Blocker);
+	Message += FString::Printf(TEXT("\n\nBackup: %s\nNewer jobs on these folders: %d\nSet aside: %d files (%s)\nPut back: %d files (%s)\nRedirects removed: %d, kept: %d\nPackages that will no longer exist: %d, used by %d project assets"),
+		*Preview.BackupIntegrity, Preview.NewerOverlappingJobs.Num(), LiveFiles, *FormatBytes(LiveBytes), RestoreFiles, *FormatBytes(RestoreBytes),
+		Preview.RedirectsRemoved.Num(), Preview.RedirectsRetained.Num(), Preview.PackagesDisappearing.Num(), Preview.ExternalReferencers.Num());
+	for (const FString& Note : Preview.Notes)
+	{
+		Message += TEXT("\n") + Note;
+	}
+	Message += TEXT("\n\nNothing was changed. The full preview is in the RollbackPreviews folder of this project's Saved/AssetMover.");
+	FMessageDialog::Open(EAppMsgType::Ok, AsText(Message), LOCTEXT("PreviewTitle", "Preview restore"));
 }
 
 // Cleanup ------------------------------------------------------------------------------------------------------------

@@ -20,6 +20,8 @@ A stuck process can keep writing warnings. With log output alone, the worker can
 
 For a long, quiet shader build, increase **Worker Stall Minutes** in [Project Settings](settings.md) or pass `-WorkerStallMinutes=120` on the [command line](command-line.md). That allows two hours of silence or up to eight hours with log activity alone. Use the override again if you start a new Resume command. Backup and cross-volume copies run in the parent process and have no timeout. If a drive stalls, check it before trying another run.
 
+While a worker runs, `progress.json` and the progress window show for each worker how long ago it last advanced a package and how long ago its log last grew, and whether it is currently advancing packages, only logging, or idle, next to the limits above ([Command line](command-line.md#results)). The window's **Open worker log** opens the log. These are observations of what the wait loop already measures; they never change a limit, a stop or a relaunch.
+
 On timeout, Asset Mover tries to stop the child, fails the stage and keeps any recovery snapshot. The report names the log to check before you resume. If the child is still running, its process marker stays in place and the editor will not reopen automatically.
 
 ## If you run a watchdog

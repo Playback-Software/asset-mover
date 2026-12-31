@@ -2,6 +2,30 @@
 
 ## Unreleased
 
+### Pack updates, previews and planning
+
+- **Local modification protection.** A successful move records the destination's files (size and MD5) as a baseline tied to the job and the canonical folder. A Replace compares the destination with it in the preview and again right before the old copy is deleted, and reports locally modified, added and deleted files. `-LocalChanges=Warn|Block|Allow` and a setting choose what happens (default Warn); a missing or stale baseline is unknown and never blocks. A rollback puts the previous baseline back. Packages are never merged and the backup is still mandatory.
+- **Deep replacement compatibility preview.** `-Preview -DeepCompare` and the Move page's **Review update** compare the exported objects of the packages a replacement keeps: removed and renamed objects, changed top-level classes, the project packages that import them, and packages that could not be read. Read only; nothing is redirected.
+- **Rollback impact preview.** `-PreviewRollback=<JobId>` and History's **Preview restore** report backup integrity and ownership, newer overlapping jobs, the files that would be set aside and restored, redirects removed or kept, and project assets that reference packages that would disappear. The rollback's checks moved into one read-only function the real rollback also uses. The preview is stored apart from the job.
+- **Batch planning.** `-PlanBatch=<manifest.json>` simulates a batch in order against a virtual layout and reports duplicate or nested destinations, sources an earlier job moved away, redirect chains, references to packages a Replace removes, and the disk space the whole batch needs. It writes `plan.json` and `plan.md` under `Saved/AssetMover/Plans`.
+
+### Preflight checks
+
+- **Path portability.** `-Portability=Native|Win64|Linux|Both` (and a setting) checks the projected destination, backup, snapshot, staging and rollback names, using the strings the file system reported, before Unreal folds their case: Windows reserved names, invalid characters, trailing spaces and periods, files and folders that differ only in case, over-long names, and a configurable path length budget. Definite collisions block; paths over the budget warn unless strict. Nothing is renamed.
+- **Write access and source control.** `-CheckWriteAccess` and `-SourceControl=Off|Check|Require` build the set of files a move changes and report which are read-only, checked out by someone else, or unknown to the provider. Read only: nothing is checked out, locked, reverted or submitted, and a dry run makes no write probes.
+- **Peak disk space forecast.** Preflight computes the most space each volume needs at one moment (backup, cross-volume staging, one package or map snapshot) plus **Minimum Free Space GB** (default 10), subtracting space a step frees or reuses. It appears in `report.json`, `report.md` and batch plans. Rollback has its own forecast in the preview. Nothing is deleted to make room.
+
+### Recovery
+
+- **World Partition actor identity.** `-VerifyActorIdentity` takes a read-only actor inventory of each map before the move and compares it by GUID with the destination afterwards: missing, unexpected and duplicate GUIDs, actors that became invisible or no longer load, and incomplete baselines. Map snapshots are kept until the map's check passes.
+- **Selective actor recovery.** The report records each actor failure (owning map, actor package, category, missing dependency). `-Resume=<JobId> -RetryActorsFor=<Map>` (with `-RetryActorsFile=` or `-RetryActors=`) redoes just those actor files after checking they belong to the job and the map, saving the selection first and keeping unselected findings. History has **Retry failed assets**, **Retry actors in this map** and **Retry selected findings**.
+
+### Visibility
+
+- **Live worker diagnostics.** `progress.json` has a `workers` array (worker, process id, elapsed time, time since package progress and log growth, activity, the idle and log-only limits, log path) and the progress window shows each worker's activity with **Open worker log**. Observation only: timeouts, termination and relaunch are unchanged.
+
+All new report and manifest fields are optional, so 0.1.0 and 0.2.0 jobs, reports and backups still load and roll back.
+
 - Preflight names and refuses symbolic links and junctions anywhere inside a pack, its replacement or their external actor and object folders. Backup also checks the tree before copying.
 - Workers stop after 30 minutes without package progress or log growth. Log output alone can extend a slow step to two hours. Adjust both limits with **Worker Stall Minutes** or `-WorkerStallMinutes=N`. The report explains which limit was reached and names the worker log. Recovery snapshots are kept.
 - The source builds on Unreal Engine 5.8 and 5.9. The plugin file no longer names one engine version, because a 5.9 editor refused to load it. Release zips are still built for one version and say which.

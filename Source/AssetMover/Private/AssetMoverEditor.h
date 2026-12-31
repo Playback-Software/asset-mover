@@ -38,8 +38,11 @@ public:
 	 */
 	static bool LaunchJob(FAssetMoverJob Job, bool bShowWindow, bool bIgnoreRunningEditors, FText& OutError);
 
-	/** Same, for an existing job: resume it from where it stopped, or put its pack back from the backup. */
-	static bool LaunchExisting(const FString& JobId, bool bRestore, FText& OutError);
+	/**
+	 * Same, for an existing job: resume it from where it stopped, or put its pack back from the backup. ExtraArguments are added to the
+	 * run's command line: -Retry, -RetryActorsFor=<map> and -RetryActorsFile="<path>" start a retry of a finished job.
+	 */
+	static bool LaunchExisting(const FString& JobId, bool bRestore, FText& OutError, const FString& ExtraArguments = FString());
 
 private:
 	void RegisterMenus();

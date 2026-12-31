@@ -190,12 +190,18 @@ namespace AssetMover::ActorIdentity
 		}
 		TMap<FString, int32> AfterCounts;
 		TMap<FString, const FAssetMoverActorIdentity*> AfterByGuid;
+		TArray<const FAssetMoverActorIdentity*> AfterHidden;
+		int32 BeforeHidden = 0;
+		for (const FAssetMoverActorIdentity& Actor : Before.Actors)
+		{
+			BeforeHidden += Actor.Guid.IsEmpty() ? 1 : 0;
+		}
 		for (const FAssetMoverActorIdentity& Actor : After.Actors)
 		{
 			if (Actor.Guid.IsEmpty())
 			{
-				// An actor file the registry cannot see has no descriptor, so no GUID: named by file, and always a finding.
-				Result.NewlyInvisible.Add(FString::Printf(TEXT("%s (not visible to the map)"), *Actor.ActorPackage));
+				// An actor file the registry cannot see has no descriptor, so no GUID; only more of them than before is news.
+				AfterHidden.Add(&Actor);
 				continue;
 			}
 			const FString Key = Actor.Guid.ToUpper();
@@ -203,6 +209,11 @@ namespace AssetMover::ActorIdentity
 			AfterByGuid.Add(Key, &Actor);
 		}
 
+		if (AfterHidden.Num() > BeforeHidden)
+		{
+			Result.NewlyInvisible.Add(FString::Printf(TEXT("%d actor files are not visible to the map after the move, %d before (for example %s)"),
+				AfterHidden.Num(), BeforeHidden, *AfterHidden[0]->ActorPackage));
+		}
 		if (!Before.bApplicable)
 		{
 			Result.Note = TEXT("The map was not a World Partition map before the move, so actor identity was not tracked.");
