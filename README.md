@@ -12,7 +12,7 @@
 
 Asset Mover moves a content folder, such as a Fab or Marketplace pack with its demo maps, to a new path without using the Content Browser's move. The editor closes, a separate process does the work while a progress window shows each step, and the editor reopens with a plain-language summary of what changed.
 
-> **Status** · 0.2.0 alpha, on Win64 and Linux. The source is compatible with Unreal Engine 5.8.4 and 5.9. The 0.2.0 release downloads are built for 5.8, so on 5.9 [build from source](docs/installation.md#from-source). Keep backups enabled for production content. See [Validation](docs/validation.md) for what has been tested.
+> **Status** · 0.2.0 alpha, on Win64 and Linux. The source is compatible with Unreal Engine 5.8.4 and 5.9. `main` includes unreleased safety fixes verified on Win64 and Linux for both versions (nested symlink/junction rejection, configurable worker stall timeouts, and cross-volume/snapshot recovery). The 0.2.0 release downloads are built for 5.8, so on 5.9 or to use the latest fixes, [build from source](docs/installation.md#from-source). Keep backups enabled for production content. See [Validation](docs/validation.md) for what has been tested.
 
 ## Why
 
@@ -24,6 +24,7 @@ Asset Mover runs the move outside the editor. It backs up the pack, moves the fi
 
 - **Preflight checks.** Every blocker is reported in plain language before anything changes, with a fix where one exists.
 - **Out-of-editor execution.** The editor saves and closes, a progress window tracks each step, and the editor reopens with a summary.
+- **Safety guards.** Rejects nested symbolic links and junctions, validates redirects case-sensitively, checks cross-volume copies before cleanup, and stops stalled workers with configurable idle and log-activity timeouts.
 - **Recovery.** Each move is backed up and checkpointed. An interrupted move can be resumed, and a finished one rolled back.
 - **Pack updates.** **Replace** swaps a moved pack for a newer version. References keep working wherever the vendor kept asset names.
 - **Automation.** A command-line interface, batch jobs, and JSON and Markdown reports for scripts and CI.
@@ -43,9 +44,10 @@ Asset Mover runs the move outside the editor. It backs up the pack, moves the fi
 
 No files are deleted during a move. If a move fails or is interrupted, **History** shows the state of the project and offers **Close editor and resume** or **Restore from backup...**.
 
-From the [command line](docs/command-line.md):
+From the [command line](docs/command-line.md) (preview first, then move):
 
 ```text
+UnrealEditor-Cmd "My Project.uproject" -run=AssetMover -Source=/Game/Castle -Destination=/Game/ThirdParty/Castle -Preview -unattended
 UnrealEditor-Cmd "My Project.uproject" -run=AssetMover -Source=/Game/Castle -Destination=/Game/ThirdParty/Castle -unattended
 ```
 
@@ -59,8 +61,9 @@ UnrealEditor-Cmd "My Project.uproject" -run=AssetMover -Source=/Game/Castle -Des
 | [Command line](docs/command-line.md) | Options, exit codes, reports and batch jobs. |
 | [Recovery and pack updates](docs/recovery.md) | Resume, retry, rollback and replacing a pack. |
 | [Settings](docs/settings.md) | Project and per-user settings. |
-| [Stuck processes](docs/stuck-processes.md) | Windows Unreal processes that finish but do not exit. |
+| [Stuck processes](docs/stuck-processes.md) | Windows shutdown hangs and workers that stop making progress. |
 | [Validation](docs/validation.md) | What has been tested, on which platforms. |
+| [Performance findings](docs/performance-findings.md) | Codebase audit and ranked optimization opportunities. |
 | [Changelog](CHANGELOG.md) | Release notes. |
 
 ## Guidelines
@@ -70,6 +73,7 @@ UnrealEditor-Cmd "My Project.uproject" -run=AssetMover -Source=/Game/Castle -Des
 - Leave `Package.Relocation` at `0`. When enabled, the engine rewrites unrelated references relative to the move.
 - Keep a pack's redirect while anything still references its old path.
 - Move each pack once. Moving an already-moved folder is refused, because Unreal follows only one redirect.
+- For large packs with long shader compiles, raise **Worker Stall Minutes** in Project Settings or pass `-WorkerStallMinutes=N`.
 
 ## Contributing
 
