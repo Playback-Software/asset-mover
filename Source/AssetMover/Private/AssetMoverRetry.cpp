@@ -139,6 +139,21 @@ namespace AssetMover::Retry
 		return !OutSelection.ActorPackages.IsEmpty();
 	}
 
+	bool ShouldRecordCrash(const FString& Mode, const FString& CrashedPackage, const FString& FirstPackage)
+	{
+		if (CrashedPackage.IsEmpty())
+		{
+			return false;
+		}
+		// In rehome mode, the first entry is the map itself; marking it crashed would skip its actors, map resave and verify.
+		if (Mode.Equals(TEXT("rehome"), ESearchCase::IgnoreCase) && !FirstPackage.IsEmpty()
+			&& CrashedPackage.Equals(FirstPackage, ESearchCase::IgnoreCase))
+		{
+			return false;
+		}
+		return true;
+	}
+
 	void MergeOutcome(TArray<FAssetMoverActorFailure>& InOutFailures, const FString& Map, const TArray<FString>& Attempted, const TArray<FAssetMoverActorFailure>& Remaining)
 	{
 		InOutFailures.RemoveAll([&](const FAssetMoverActorFailure& Failure)

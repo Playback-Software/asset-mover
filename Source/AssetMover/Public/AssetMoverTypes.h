@@ -79,6 +79,34 @@ struct ASSETMOVER_API FAssetMoverJob
 
 	UPROPERTY()
 	FString CreatedUtc;
+
+	/** Optional switches persisted with the job so Resume (CLI, History or window) keeps the same policy unless overridden. */
+	UPROPERTY()
+	bool bHasSavedOptions = false;
+
+	UPROPERTY()
+	FString LocalChanges;
+
+	UPROPERTY()
+	FString Portability;
+
+	UPROPERTY()
+	int32 PathLengthBudget = 0;
+
+	UPROPERTY()
+	bool bStrictPathLength = false;
+
+	UPROPERTY()
+	bool bCheckWriteAccess = false;
+
+	UPROPERTY()
+	FString SourceControl;
+
+	UPROPERTY()
+	int32 MinimumFreeSpaceGB = -1;
+
+	UPROPERTY()
+	bool bVerifyActorIdentity = false;
 };
 
 /** One package found under the source path before the move. */

@@ -280,13 +280,25 @@ void FAssetMoverPipeline::ForecastDiskSpace(const TMap<FString, TArray<FString>>
 		Sizes.ReplacedBytes = GetDirStats(DestinationDir).Bytes + GetDirStats(DestinationActorsDir).Bytes + GetDirStats(DestinationObjectsDir).Bytes;
 	}
 
-	const int64 Reserve = DiskSpace::ReserveBytesFromGigabytes(Options.MinimumFreeSpaceGB);
+	// Do not let the extra reserve margin strand an in-progress Resume (for example between Move and Redirect) or a Retry.
+	const FAssetMoverStage* MoveStage = Report.Stages.FindByPredicate([](const FAssetMoverStage& Stage) { return Stage.Name == TEXT("Move"); });
+	const bool bMoveMayHaveStarted = MoveStage && !Sizes.bMoveDone && !StageNeverStarted(*MoveStage);
+	const bool bResumingOrRetrying = Sizes.bBackupDone || Sizes.bClearDone || Sizes.bMoveDone || bMoveMayHaveStarted
+		|| HasClearedDestination(JobDir, Report) || Options.bRetry || Options.bRetryActors;
+	const int64 ConfiguredReserve = DiskSpace::ReserveBytesFromGigabytes(Options.MinimumFreeSpaceGB);
+	const int64 Reserve = bResumingOrRetrying ? 0 : ConfiguredReserve;
 	Report.SpaceForecast = DiskSpace::Forecast(DiskSpace::BuildMovePhases(Sizes), Reserve);
 	for (const FAssetMoverSpaceForecast& Forecast : Report.SpaceForecast)
 	{
 		if (!Forecast.bSufficient)
 		{
-			Problems.Add(TEXT("Not enough free disk space. ") + DiskSpace::Describe(Forecast) + TEXT(" Free up space or choose another backup folder; Asset Mover never deletes backups, quarantines or snapshots to make room."));
+			Problems.Add(TEXT("Not enough free disk space. ") + DiskSpace::Describe(Forecast)
+				+ TEXT(" Adjust MinimumFreeSpaceGB in Project Settings or pass -MinFreeSpaceGB=N, or free up space; Asset Mover never deletes backups, quarantines or snapshots to make room."));
+		}
+		else if (bResumingOrRetrying && ConfiguredReserve > 0 && Forecast.FreeBytes >= 0 && Forecast.FreeBytes < Forecast.PeakBytes + ConfiguredReserve)
+		{
+			Report.Warnings.AddUnique(FString::Printf(TEXT("%s is below the %d GB free-space reserve (continuing because this job is resuming or retrying). Adjust MinimumFreeSpaceGB in Project Settings or pass -MinFreeSpaceGB=N."),
+				*Forecast.Path, Options.MinimumFreeSpaceGB));
 		}
 		else if (!Forecast.Note.IsEmpty())
 		{

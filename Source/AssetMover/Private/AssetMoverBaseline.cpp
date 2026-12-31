@@ -213,6 +213,11 @@ namespace AssetMover::Baseline
 		return true;
 	}
 
+	bool ShouldRecordOnFinish(bool bIsRetry, bool bIsRollback)
+	{
+		return !bIsRetry && !bIsRollback;
+	}
+
 	bool RestoreAfterRollback(const FString& JobId, const FString& CanonicalDestination, const FString& JobDir, FString& OutError)
 	{
 		const FString Path = GetBaselinePath(CanonicalDestination);

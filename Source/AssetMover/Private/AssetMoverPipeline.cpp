@@ -369,6 +369,62 @@ bool AssetMover::RemoveMapSnapshot(const FString& SnapshotDir, const FString& Sn
 	return RemoveMapSnapshotImpl(SnapshotDir, SnapshotsRoot, OutError);
 }
 
+void AssetMover::SaveOptionsToJob(const FAssetMoverRunOptions& Options, FAssetMoverJob& InOutJob)
+{
+	InOutJob.bHasSavedOptions = true;
+	InOutJob.LocalChanges = Options.LocalChanges == EAssetMoverLocalChangesPolicy::Block ? TEXT("Block")
+		: Options.LocalChanges == EAssetMoverLocalChangesPolicy::Allow ? TEXT("Allow") : TEXT("Warn");
+	InOutJob.Portability = Portability::ToString(Options.Portability);
+	InOutJob.PathLengthBudget = Options.PathLengthBudget;
+	InOutJob.bStrictPathLength = Options.bStrictPathLength;
+	InOutJob.bCheckWriteAccess = Options.bCheckWriteAccess;
+	InOutJob.SourceControl = WriteAccess::ToString(Options.SourceControl);
+	InOutJob.MinimumFreeSpaceGB = Options.MinimumFreeSpaceGB;
+	InOutJob.bVerifyActorIdentity = Options.bVerifyActorIdentity;
+}
+
+void AssetMover::ApplySavedOptionsFromJob(const FAssetMoverJob& Job, FAssetMoverRunOptions& InOutOptions)
+{
+	if (!Job.bHasSavedOptions)
+	{
+		return;
+	}
+	if (!InOutOptions.bLocalChangesSet && !Job.LocalChanges.IsEmpty())
+	{
+		if (Job.LocalChanges.Equals(TEXT("Block"), ESearchCase::IgnoreCase)) { InOutOptions.LocalChanges = EAssetMoverLocalChangesPolicy::Block; }
+		else if (Job.LocalChanges.Equals(TEXT("Allow"), ESearchCase::IgnoreCase)) { InOutOptions.LocalChanges = EAssetMoverLocalChangesPolicy::Allow; }
+		else if (Job.LocalChanges.Equals(TEXT("Warn"), ESearchCase::IgnoreCase)) { InOutOptions.LocalChanges = EAssetMoverLocalChangesPolicy::Warn; }
+	}
+	if (!InOutOptions.bPortabilitySet && !Job.Portability.IsEmpty())
+	{
+		Portability::TryParseTarget(Job.Portability, InOutOptions.Portability);
+	}
+	if (!InOutOptions.bPathLengthBudgetSet && Job.PathLengthBudget >= 64 && Job.PathLengthBudget <= 32000)
+	{
+		InOutOptions.PathLengthBudget = Job.PathLengthBudget;
+	}
+	if (!InOutOptions.bStrictPathLengthSet)
+	{
+		InOutOptions.bStrictPathLength = Job.bStrictPathLength;
+	}
+	if (!InOutOptions.bCheckWriteAccessSet)
+	{
+		InOutOptions.bCheckWriteAccess = Job.bCheckWriteAccess;
+	}
+	if (!InOutOptions.bSourceControlSet && !Job.SourceControl.IsEmpty())
+	{
+		WriteAccess::TryParseMode(Job.SourceControl, InOutOptions.SourceControl);
+	}
+	if (!InOutOptions.bMinimumFreeSpaceGBSet && Job.MinimumFreeSpaceGB >= 0 && Job.MinimumFreeSpaceGB <= 4096)
+	{
+		InOutOptions.MinimumFreeSpaceGB = Job.MinimumFreeSpaceGB;
+	}
+	if (!InOutOptions.bVerifyActorIdentitySet)
+	{
+		InOutOptions.bVerifyActorIdentity = Job.bVerifyActorIdentity;
+	}
+}
+
 bool AssetMover::IsInsideAnyContentRoot(const FString& Directory)
 {
 	return IsInsideAnyContentRootImpl(Directory);
@@ -943,6 +999,13 @@ int32 FAssetMoverPipeline::Run()
 		Job.bRelaunchEditor = bRelaunch;
 		Report = Previous;
 		Report.Job = Job;
+		if (!Options.bRollback)
+		{
+			// Preserve switches recorded when the job was created unless the caller explicitly overrode them.
+			ApplySavedOptionsFromJob(Job, Options);
+			SaveOptionsToJob(Options, Job);
+			Report.Job = Job;
+		}
 		// Kept before this run's first save refreshes UpdatedUtc (see LegacyUpdatedUtc).
 		if (Report.LegacyUpdatedUtc.IsEmpty() && !Report.bLegacyUpdatedUnknown)
 		{
@@ -1007,6 +1070,7 @@ int32 FAssetMoverPipeline::Run()
 	else
 	{
 		Report = FAssetMoverReport();
+		SaveOptionsToJob(Options, Job);
 		Report.Job = Job;
 		Report.ProjectFile = GetProjectFileFull();
 		Report.StartedUtc = UtcNow();
@@ -3796,7 +3860,12 @@ bool FAssetMoverPipeline::RunWorker(const FString& Label, const FString& Mode, c
 	FScopeLock Lock(&WorkerFailureMutex);
 	if (!Crashed.IsEmpty())
 	{
-		if (bSaving)
+		const FString FirstPackage = Packages.IsEmpty() ? FString() : Packages[0];
+		if (!Retry::ShouldRecordCrash(Mode, Crashed, FirstPackage))
+		{
+			Report.Warnings.AddUnique(FString::Printf(TEXT("%s crashed the %s worker while loading; it was not skipped and will be tried again on resume."), *Crashed, *Mode));
+		}
+		else if (bSaving)
 		{
 			Report.CrashedPackages.AddUnique(Crashed);
 			Report.Warnings.AddUnique(FString::Printf(TEXT("%s crashed a worker%s; it is left out of later stages until retried."),
@@ -3884,7 +3953,11 @@ bool FAssetMoverPipeline::Finish(const FString& Status)
 		Report.RetryActorMap.Reset();
 		Report.RetryActorPackages.Reset();
 		// The final resaves are done: this is what the destination holds when the pack is left alone.
-		RecordBaseline();
+		// Retries skip this so edits made after the original move are not recorded as the pack's own files.
+		if (Baseline::ShouldRecordOnFinish(Options.bRetry || Options.bRetryActors, Options.bRollback))
+		{
+			RecordBaseline();
+		}
 	}
 	else if (Status == TEXT("rolled_back"))
 	{

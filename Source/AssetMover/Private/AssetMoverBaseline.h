@@ -77,6 +77,9 @@ namespace AssetMover::Baseline
 	 */
 	bool Capture(const FAssetMoverJob& Job, const FString& CanonicalDestination, const TArray<TPair<FString, FString>>& Folders, const FString& JobDir, int32& OutFiles, FString& OutError);
 
+	/** True when Finish() should record a fresh destination baseline. Retries skip it so later hand edits are not recorded as the pack's own. */
+	bool ShouldRecordOnFinish(bool bIsRetry, bool bIsRollback);
+
 	/** After a rollback: when the current baseline is JobId's, puts back the one it replaced, or removes it when there was none. */
 	bool RestoreAfterRollback(const FString& JobId, const FString& CanonicalDestination, const FString& JobDir, FString& OutError);
 }

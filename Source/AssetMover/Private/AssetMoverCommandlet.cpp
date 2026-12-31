@@ -163,11 +163,16 @@ int32 UAssetMoverCommandlet::Main(const FString& Params)
 				UE_LOG(LogAssetMover, Error, TEXT("-LocalChanges must be Warn, Block or Allow (got '%s')."), *Value);
 				return 1;
 			}
+			Options.bLocalChangesSet = true;
 		}
-		if (FParse::Value(Command, TEXT("Portability="), Value) && !AssetMover::Portability::TryParseTarget(Value, Options.Portability))
+		if (FParse::Value(Command, TEXT("Portability="), Value))
 		{
-			UE_LOG(LogAssetMover, Error, TEXT("-Portability must be Native, Win64, Linux or Both (got '%s')."), *Value);
-			return 1;
+			if (!AssetMover::Portability::TryParseTarget(Value, Options.Portability))
+			{
+				UE_LOG(LogAssetMover, Error, TEXT("-Portability must be Native, Win64, Linux or Both (got '%s')."), *Value);
+				return 1;
+			}
+			Options.bPortabilitySet = true;
 		}
 		if (FParse::Value(Command, TEXT("PathLengthBudget="), Value))
 		{
@@ -177,13 +182,26 @@ int32 UAssetMoverCommandlet::Main(const FString& Params)
 				UE_LOG(LogAssetMover, Error, TEXT("-PathLengthBudget must be a whole number from 64 to 32000."));
 				return 1;
 			}
+			Options.bPathLengthBudgetSet = true;
 		}
-		Options.bStrictPathLength |= FParse::Param(Command, TEXT("StrictPathLength"));
-		Options.bCheckWriteAccess |= FParse::Param(Command, TEXT("CheckWriteAccess"));
-		if (FParse::Value(Command, TEXT("SourceControl="), Value) && !AssetMover::WriteAccess::TryParseMode(Value, Options.SourceControl))
+		if (FParse::Param(Command, TEXT("StrictPathLength")))
 		{
-			UE_LOG(LogAssetMover, Error, TEXT("-SourceControl must be Off, Check or Require (got '%s')."), *Value);
-			return 1;
+			Options.bStrictPathLength = true;
+			Options.bStrictPathLengthSet = true;
+		}
+		if (FParse::Param(Command, TEXT("CheckWriteAccess")))
+		{
+			Options.bCheckWriteAccess = true;
+			Options.bCheckWriteAccessSet = true;
+		}
+		if (FParse::Value(Command, TEXT("SourceControl="), Value))
+		{
+			if (!AssetMover::WriteAccess::TryParseMode(Value, Options.SourceControl))
+			{
+				UE_LOG(LogAssetMover, Error, TEXT("-SourceControl must be Off, Check or Require (got '%s')."), *Value);
+				return 1;
+			}
+			Options.bSourceControlSet = true;
 		}
 		if (FParse::Value(Command, TEXT("MinFreeSpaceGB="), Value))
 		{
@@ -193,8 +211,13 @@ int32 UAssetMoverCommandlet::Main(const FString& Params)
 				UE_LOG(LogAssetMover, Error, TEXT("-MinFreeSpaceGB must be a whole number from 0 to 4096."));
 				return 1;
 			}
+			Options.bMinimumFreeSpaceGBSet = true;
 		}
-		Options.bVerifyActorIdentity = FParse::Param(Command, TEXT("VerifyActorIdentity"));
+		if (FParse::Param(Command, TEXT("VerifyActorIdentity")))
+		{
+			Options.bVerifyActorIdentity = true;
+			Options.bVerifyActorIdentitySet = true;
+		}
 		Options.bDeepCompare = FParse::Param(Command, TEXT("DeepCompare"));
 		if (Options.bDeepCompare && !Options.bPreview)
 		{
@@ -531,9 +554,44 @@ int32 UAssetMoverCommandlet::Main(const FString& Params)
 	{
 		ProjectLock.Reset();
 		const bool bResume = FollowUp == EAssetMoverFollowUp::Resume;
-		const FString Arguments = FString::Printf(TEXT("-Resume=%s%s -AfterPid=%u -WorkerStallMinutes=%d%s%s"), *Job.JobId, bResume ? TEXT("") : TEXT(" -Rollback"),
+		FString ExtraOptions;
+		if (Options.bLocalChangesSet)
+		{
+			ExtraOptions += FString::Printf(TEXT(" -LocalChanges=%s"),
+				Options.LocalChanges == EAssetMoverLocalChangesPolicy::Block ? TEXT("Block")
+				: Options.LocalChanges == EAssetMoverLocalChangesPolicy::Allow ? TEXT("Allow") : TEXT("Warn"));
+		}
+		if (Options.bPortabilitySet)
+		{
+			ExtraOptions += FString::Printf(TEXT(" -Portability=%s"), *AssetMover::Portability::ToString(Options.Portability));
+		}
+		if (Options.bPathLengthBudgetSet)
+		{
+			ExtraOptions += FString::Printf(TEXT(" -PathLengthBudget=%d"), Options.PathLengthBudget);
+		}
+		if (Options.bStrictPathLengthSet && Options.bStrictPathLength)
+		{
+			ExtraOptions += TEXT(" -StrictPathLength");
+		}
+		if (Options.bCheckWriteAccessSet && Options.bCheckWriteAccess)
+		{
+			ExtraOptions += TEXT(" -CheckWriteAccess");
+		}
+		if (Options.bSourceControlSet)
+		{
+			ExtraOptions += FString::Printf(TEXT(" -SourceControl=%s"), *AssetMover::WriteAccess::ToString(Options.SourceControl));
+		}
+		if (Options.bMinimumFreeSpaceGBSet)
+		{
+			ExtraOptions += FString::Printf(TEXT(" -MinFreeSpaceGB=%d"), Options.MinimumFreeSpaceGB);
+		}
+		if (Options.bVerifyActorIdentitySet && Options.bVerifyActorIdentity)
+		{
+			ExtraOptions += TEXT(" -VerifyActorIdentity");
+		}
+		const FString Arguments = FString::Printf(TEXT("-Resume=%s%s -AfterPid=%u -WorkerStallMinutes=%d%s%s%s"), *Job.JobId, bResume ? TEXT("") : TEXT(" -Rollback"),
 			FPlatformProcess::GetCurrentProcessId(), Options.WorkerStallMinutes, Job.bRelaunchEditor ? TEXT(" -Relaunch") : TEXT(""),
-			Options.bIgnoreRunningEditors ? TEXT(" -IgnoreRunningEditors") : TEXT(""));
+			Options.bIgnoreRunningEditors ? TEXT(" -IgnoreRunningEditors") : TEXT(""), *ExtraOptions);
 		const FString LogName = FString::Printf(TEXT("%s-%s.log"), bResume ? TEXT("resume") : TEXT("rollback"), *FDateTime::UtcNow().ToString(TEXT("%Y%m%d-%H%M%S")));
 		uint32 ProcessId = 0;
 		FProcHandle Process;

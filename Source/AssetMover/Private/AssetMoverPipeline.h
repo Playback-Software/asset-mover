@@ -74,10 +74,26 @@ struct FAssetMoverRunOptions
 	FString RetryActorsMap;
 	TArray<FString> RetryActors;
 	bool bRetryActors = false;
+
+	/** Which new switches were given explicitly on this run's command line (so Resume keeps the job's saved policy otherwise). */
+	bool bLocalChangesSet = false;
+	bool bPortabilitySet = false;
+	bool bPathLengthBudgetSet = false;
+	bool bStrictPathLengthSet = false;
+	bool bCheckWriteAccessSet = false;
+	bool bSourceControlSet = false;
+	bool bMinimumFreeSpaceGBSet = false;
+	bool bVerifyActorIdentitySet = false;
 };
 
 namespace AssetMover
 {
+	/** Records the effective new run options on a job so a later Resume keeps the same policy. */
+	void SaveOptionsToJob(const FAssetMoverRunOptions& Options, FAssetMoverJob& InOutJob);
+
+	/** Applies options previously saved on a job to InOutOptions, keeping any switch the caller set explicitly. */
+	void ApplySavedOptionsFromJob(const FAssetMoverJob& Job, FAssetMoverRunOptions& InOutOptions);
+
 	/**
 	 * -PreviewRollback=<JobId>: what Restore from backup would do, read only. Writes the preview to
 	 * Saved/AssetMover/RollbackPreviews/<JobId>, never to the job's own folder. Returns 0 when it produced a preview, 1 when it could not

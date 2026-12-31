@@ -13,7 +13,7 @@ using namespace AssetMover;
 
 namespace
 {
-	constexpr int32 MaxListed = 200;
+	constexpr int32 MaxPreviewListed = 200;
 
 	FString RenderPreview(const FAssetMoverRollbackPreview& Preview)
 	{
@@ -273,7 +273,7 @@ bool FAssetMoverPipeline::PreviewRollback(FAssetMoverRollbackPreview& OutPreview
 				{
 					continue;
 				}
-				if (Lines.Num() < MaxListed)
+				if (Lines.Num() < MaxPreviewListed)
 				{
 					Lines.Add(Name + TEXT(" -> ") + Package);
 				}
@@ -281,9 +281,9 @@ bool FAssetMoverPipeline::PreviewRollback(FAssetMoverRollbackPreview& OutPreview
 		}
 		OutPreview.ExternalReferencers = Lines.Array();
 		OutPreview.ExternalReferencers.Sort();
-		if (Lines.Num() >= MaxListed)
+		if (Lines.Num() >= MaxPreviewListed)
 		{
-			OutPreview.Notes.Add(FString::Printf(TEXT("Only the first %d referencing assets are listed."), MaxListed));
+			OutPreview.Notes.Add(FString::Printf(TEXT("Only the first %d referencing assets are listed."), MaxPreviewListed));
 		}
 	}
 	return true;

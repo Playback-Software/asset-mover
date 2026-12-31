@@ -964,4 +964,68 @@ bool FAssetMoverRollbackPreviewTest::RunTest(const FString& Parameters)
 	return true;
 }
 
+IMPLEMENT_SIMPLE_AUTOMATION_TEST(FAssetMoverRoadmapReviewFixesTest, "AssetMover.Roadmap.ReviewFixes",
+	EAutomationTestFlags::EditorContext | EAutomationTestFlags::EngineFilter)
+
+bool FAssetMoverRoadmapReviewFixesTest::RunTest(const FString& Parameters)
+{
+	using namespace AssetMover;
+
+	// Fix 2: a crash while rehome loads its map must not mark the map as crashed (that skips its actors, map resave and verify).
+	TestFalse(TEXT("rehome map load crash is not recorded"), Retry::ShouldRecordCrash(TEXT("rehome"), TEXT("/Game/Dest/Maps/Demo"), TEXT("/Game/Dest/Maps/Demo")));
+	TestFalse(TEXT("rehome map match ignores case"), Retry::ShouldRecordCrash(TEXT("rehome"), TEXT("/game/dest/maps/demo"), TEXT("/Game/Dest/Maps/Demo")));
+	TestTrue(TEXT("rehome actor file crash is still recorded"), Retry::ShouldRecordCrash(TEXT("rehome"), TEXT("/Game/Dest/__ExternalActors__/Maps/Demo/A/B/C"), TEXT("/Game/Dest/Maps/Demo")));
+	TestTrue(TEXT("resave first package crash is still recorded"), Retry::ShouldRecordCrash(TEXT("resave"), TEXT("/Game/Dest/SM_Rock"), TEXT("/Game/Dest/SM_Rock")));
+	TestTrue(TEXT("verify first package crash is still recorded"), Retry::ShouldRecordCrash(TEXT("verify"), TEXT("/Game/Dest/Maps/Demo"), TEXT("/Game/Dest/Maps/Demo")));
+	TestFalse(TEXT("empty package name is ignored"), Retry::ShouldRecordCrash(TEXT("resave"), FString(), TEXT("/Game/Dest/SM_Rock")));
+
+	// Fix 3: saved job options survive Resume (including -LocalChanges=Block) unless explicitly overridden on the command line.
+	FAssetMoverRunOptions Initial;
+	Initial.LocalChanges = EAssetMoverLocalChangesPolicy::Block;
+	Initial.Portability = EAssetMoverPortabilityTarget::Both;
+	Initial.PathLengthBudget = 180;
+	Initial.bStrictPathLength = true;
+	Initial.bCheckWriteAccess = true;
+	Initial.SourceControl = EAssetMoverSourceControlMode::Require;
+	Initial.MinimumFreeSpaceGB = 25;
+	Initial.bVerifyActorIdentity = true;
+
+	FAssetMoverJob SavedJob;
+	SaveOptionsToJob(Initial, SavedJob);
+	TestTrue(TEXT("job records that options were saved"), SavedJob.bHasSavedOptions);
+
+	FAssetMoverRunOptions Resumed;
+	ApplySavedOptionsFromJob(SavedJob, Resumed);
+	TestTrue(TEXT("resume keeps LocalChanges=Block"), Resumed.LocalChanges == EAssetMoverLocalChangesPolicy::Block);
+	TestTrue(TEXT("resume keeps Portability=Both"), Resumed.Portability == EAssetMoverPortabilityTarget::Both);
+	TestEqual(TEXT("resume keeps PathLengthBudget"), Resumed.PathLengthBudget, 180);
+	TestTrue(TEXT("resume keeps StrictPathLength"), Resumed.bStrictPathLength);
+	TestTrue(TEXT("resume keeps CheckWriteAccess"), Resumed.bCheckWriteAccess);
+	TestTrue(TEXT("resume keeps SourceControl=Require"), Resumed.SourceControl == EAssetMoverSourceControlMode::Require);
+	TestEqual(TEXT("resume keeps MinimumFreeSpaceGB"), Resumed.MinimumFreeSpaceGB, 25);
+	TestTrue(TEXT("resume keeps VerifyActorIdentity"), Resumed.bVerifyActorIdentity);
+
+	FAssetMoverRunOptions Overridden;
+	Overridden.LocalChanges = EAssetMoverLocalChangesPolicy::Allow;
+	Overridden.bLocalChangesSet = true;
+	Overridden.MinimumFreeSpaceGB = 0;
+	Overridden.bMinimumFreeSpaceGBSet = true;
+	ApplySavedOptionsFromJob(SavedJob, Overridden);
+	TestTrue(TEXT("explicit -LocalChanges=Allow overrides saved Block"), Overridden.LocalChanges == EAssetMoverLocalChangesPolicy::Allow);
+	TestEqual(TEXT("explicit -MinFreeSpaceGB=0 overrides saved 25"), Overridden.MinimumFreeSpaceGB, 0);
+	TestTrue(TEXT("unset switches still restore from job"), Overridden.bVerifyActorIdentity && Overridden.SourceControl == EAssetMoverSourceControlMode::Require);
+
+	FAssetMoverJob LegacyJob;
+	FAssetMoverRunOptions LegacyResume;
+	LegacyResume.LocalChanges = EAssetMoverLocalChangesPolicy::Warn;
+	ApplySavedOptionsFromJob(LegacyJob, LegacyResume);
+	TestTrue(TEXT("legacy job without saved options leaves defaults alone"), LegacyResume.LocalChanges == EAssetMoverLocalChangesPolicy::Warn);
+
+	// Fix 5: retries and rollbacks never overwrite the destination baseline on Finish.
+	TestTrue(TEXT("initial move finish records baseline"), Baseline::ShouldRecordOnFinish(false, false));
+	TestFalse(TEXT("retry finish does not overwrite baseline"), Baseline::ShouldRecordOnFinish(true, false));
+	TestFalse(TEXT("rollback finish does not record baseline"), Baseline::ShouldRecordOnFinish(false, true));
+	return true;
+}
+
 #endif // WITH_DEV_AUTOMATION_TESTS

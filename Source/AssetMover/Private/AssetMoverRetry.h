@@ -27,6 +27,9 @@ namespace AssetMover::Retry
 		const TArray<FString>& DestinationMaps, TFunctionRef<bool(const FString& ActorPackage)> ActorFileExists,
 		FAssetMoverActorRetrySelection& OutSelection, FString& OutError);
 
+	/** True when an unmatched START package in a crashed worker should be added to CrashedPackages. A rehome map load crash must retry instead of skipping the map. */
+	bool ShouldRecordCrash(const FString& Mode, const FString& CrashedPackage, const FString& FirstPackage);
+
 	/**
 	 * Keeps every finding the retry did not select: removes the failures of Map that were attempted (all of them when Attempted is
 	 * empty, meaning the whole map) and adds the failures that remain after the retry.
